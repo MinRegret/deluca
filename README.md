@@ -1,18 +1,19 @@
-# deluca
+# DeLuca
 
-Performant, differentiable reinforcement learning
+DeLuca is a JAX library for differentiable simulation and control. It includes physics and robotics environments, gradient-based controllers, and benchmarks.
 
-NOTE: this is pre-alpha software and is undergoing a number of core changes. Updates to follow.
+**Research archive.** We no longer maintain this library. We keep the code and examples public so readers can revisit the experiments and reproduce earlier work. Some examples may require older versions of JAX and its dependencies.
 
-[![pypi](https://badgen.net/pypi/v/deluca)](https://pypi.org/project/deluca/)
-[![pyversions](https://raw.githubusercontent.com/MinRegret/deluca/dev/.github/badges/python_versions.svg)](https://pypi.org/project/deluca)
-[![security: bandit](https://raw.githubusercontent.com/MinRegret/deluca/dev/.github/badges/bandit.svg)](https://github.com/PyCQA/bandit)
-[![Code style: black](https://raw.githubusercontent.com/MinRegret/deluca/dev/.github/badges/black.svg)](https://github.com/psf/black)
-[![License: Apache 2.0](https://raw.githubusercontent.com/MinRegret/deluca/dev/.github/badges/apache.svg)](https://github.com/MinRegret/deluca/blob/dev/LICENSE)
+## Citation
 
-[![build](https://github.com/MinRegret/deluca/workflows/build/badge.svg)](https://github.com/MinRegret/deluca/actions)
-[![coverage](https://badgen.net/codecov/c/github/MinRegret/deluca)](https://codecov.io/github/MinRegret/deluca)
-[![Documentation Status](https://readthedocs.org/projects/deluca/badge/?version=latest)](https://deluca.readthedocs.io/en/latest/?badge=latest)
-[![doc_coverage](https://raw.githubusercontent.com/MinRegret/deluca/dev/.github/badges/docstring_coverage.svg)](https://github.com/MinRegret/deluca)
+Paula Gradu, John Hallman, Daniel Suo, Alex Yu, Naman Agarwal, Udaya Ghai, Karan Singh, Cyril Zhang, Anirudha Majumdar, and Elad Hazan.
+[Deluca — A Differentiable Control Library: Environments, Methods, and Benchmarking](https://arxiv.org/abs/2102.09968).
+NeurIPS 2020 workshop paper, arXiv:2102.09968.
 
-![deluca](https://raw.githubusercontent.com/MinRegret/deluca/dev/assets/img/deluca.svg?token=AAURLVRRLKHPK4VELPKH6X27RW5LC)
+## Related resources
+
+- [Introduction to Online Control](https://www.ehazan.com/control/) by Elad Hazan and Karan Singh
+- [Online nonstochastic control tutorials and experiments](https://www.ehazan.com/control/tutorials/#experiments)
+- [Google's archived version of DeLuca](https://github.com/google/deluca)
+
+[Apache License 2.0](LICENSE)
