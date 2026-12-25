@@ -50,6 +50,29 @@ The second check varies the initial state across 250 seeds of the stable sinusoi
 
 The last row gives the new defaults. These are empirical choices for the example. Other scales may require different values of `lr_scale` and `RM`.
 
+## Two experiments in online learning
+
+The numbers below come from the notebooks with their default settings. Both examples compare the learner to a fixed policy selected in hindsight on the same input sequence. A single run cannot establish a regret bound.
+
+### Obstacle avoidance
+
+[Snyder et al.](https://proceedings.mlr.press/v229/snyder23a/snyder23a.pdf#page=4) use DeLuca for the simulation in §5.1 and report a separate quadruped experiment in §5.2. The [notebook](examples/agents/obstacle_avoidance.ipynb) uses a single lateral coordinate, a known map, a one-step reward and 317 candidate policies. Each candidate follows its own trajectory under the same gusts. The notebook checks that changing future gusts leaves earlier actions unchanged and that replaying the winning policy recovers its score.
+
+| Policy | Total reward | Minimum clearance | Discs hit |
+| --- | ---: | ---: | ---: |
+| Centerline | 111.07 | −0.330 | 5 |
+| Online, seed 0 | 153.74 | −0.214 | 1 |
+| Online, seed 1 | 154.54 | 0.240 | 0 |
+| Best fixed on the grid | 158.15 | 0.371 | 0 |
+
+Clearance is the minimum distance from any path segment to a disc center, minus the disc radius. The reward uses distances to centers and the simulation continues after contact. High reward alone cannot certify collision avoidance.
+
+### Adversarial disturbances
+
+The [notebook](examples/agents/adversarial_disturbances.ipynb) restricts the Memory Online Trust Region generator of [Ghai et al., Algorithm 1](https://proceedings.mlr.press/v144/ghai21a/ghai21a.pdf#page=7) to one gain on the previous command, with a 16-step replay. Fixed open-loop commands make the input sequence identical across runs. The scalar quadratic attains its maximum at an endpoint, so we can solve each perturbed problem exactly.
+
+Over 240 steps, the online generator induces a mean cost of 1.9747. The expected mean for independent random signs of equal energy is 0.9284, computed using the state variance. The best fixed gain in hindsight gives 2.0369. Higher cost means a more effective disturbance. The notebook checks timing, energy, causality and the affine replay against DeLuca. This example omits the paper’s AirSim study and does not certify robustness.
+
 ## Reading the examples
 
 - The linear simulator now incorporates process noise before computing the observation. The switching experiments use the same disturbance sequence for each controller.

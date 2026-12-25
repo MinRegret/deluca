@@ -15,7 +15,7 @@ python -m pytest -q
 python scripts/check_notebooks.py
 ```
 
-The runner checks all 19 notebooks in separate processes. The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
+The runner checks all 21 notebooks in separate processes. The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
 
 ## Historical material
 
