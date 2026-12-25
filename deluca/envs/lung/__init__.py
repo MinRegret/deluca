@@ -31,8 +31,7 @@ class BreathWaveform(JaxObject):
         self.period = self.xp[-1]
 
     def at(self, t):
-        # return jnp.interp(t, self.xp, self.fp, period=self.period)
-        return jnp.interp(t, self.xp, self.fp, period=3)
+        return jnp.interp(t % self.period, self.xp, self.fp)
 
     def phase(self, t):
         return jnp.searchsorted(self.xp, t % self.period, side="right")

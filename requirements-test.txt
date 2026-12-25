@@ -8,3 +8,5 @@ matplotlib==3.9.4
 pathos==0.3.3
 pytest==8.3.5
 pytest-cov==6.0.0
+nbformat==5.10.4
+ipython==8.32.0

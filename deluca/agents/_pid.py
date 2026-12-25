@@ -19,7 +19,7 @@ import jax.numpy as jnp
 
 from deluca.agents.core import Agent
 
-DEFAULT_K = [3.0, 4.0, 0.0]
+DEFAULT_K = (3.0, 4.0, 0.0)
 
 
 class PID(Agent):
@@ -30,13 +30,13 @@ class PID(Agent):
       - Allow for variable time deltas
     """
 
-    def __init__(self, K: Sequence[int] = None, RC: Real = 0.5, dt: Real = 0.03, **kwargs) -> None:
+    def __init__(self, K: Sequence[Real] = DEFAULT_K, RC: Real = 0.5, dt: Real = 0.03, **kwargs) -> None:
         """
         Description: initializes the PID agent
 
         Args:
             K (Sequence[int]): sequence of PID parameters
-            RC (Real): decay parameter
+            RC (Real): filter time constant. Set to zero for standard discrete PID.
             dt (Real): time increment
 
         Returns:
@@ -45,8 +45,11 @@ class PID(Agent):
         if not isinstance(K, Sequence) or len(K) != 3 or not all(isinstance(x, Real) for x in K):
             self.throw(ValueError, "K must be a list or tuple of 3 real numbers, P, I, and D")
 
+        if RC < 0 or dt <= 0:
+            raise ValueError("Require RC >= 0 and dt > 0")
+
         # controller coefficients
-        self.K_P, self.K_I, self.K_D = K or DEFAULT_K
+        self.K_P, self.K_I, self.K_D = K
 
         # controller states
         self.P, self.I, self.D = 0.0, 0.0, 0.0
@@ -66,8 +69,14 @@ class PID(Agent):
         """
         decay = self.dt / (self.dt + self.RC)
 
-        self.I += decay * (state - self.I)
-        self.D += decay * (state - self.P - self.D)
+        # Retain the historical filtered signal and filtered difference for
+        # RC > 0. RC = 0 uses the discrete integral and backward derivative.
+        self.I = jnp.where(
+            self.RC > 0, self.I + decay * (state - self.I), self.I + self.dt * state
+        )
+        self.D = jnp.where(
+            self.RC > 0, self.D + decay * (state - self.P - self.D), (state - self.P) / self.dt
+        )
         self.P = state
 
         return self.K_P * self.P + self.K_I * self.I + self.K_D * self.D

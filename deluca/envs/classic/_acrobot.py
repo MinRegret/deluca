@@ -20,6 +20,7 @@ from jax.numpy import cos
 from jax.numpy import pi
 from jax.numpy import sin
 
+from deluca.envs.classic._rendering import render_frame
 from deluca.envs.core import Env
 from deluca.utils import Random
 
@@ -101,7 +102,7 @@ class Acrobot(Env):
         self.state = jax.random.uniform(
             self.random.generate_key(), shape=(4,), minval=-0.1, maxval=0.1
         )
-        return self.state
+        return self.observation
 
     @jax.jit
     def dynamics(self, state, action):
@@ -127,11 +128,12 @@ class Acrobot(Env):
 
     def step(self, action):
 
-        torque = self.AVAIL_TORQUE[action]
+        torque = jnp.asarray(self.AVAIL_TORQUE)[action]
 
         # Add noise to the force action
         if self.torque_noise_max > 0:
-            torque += self.np_random.uniform(-self.torque_noise_max, self.torque_noise_max)
+            torque += jax.random.uniform(self.random.generate_key(), minval=-self.torque_noise_max,
+                                         maxval=self.torque_noise_max)
 
         self.state = self.dynamics(self.state, torque)
 
@@ -192,6 +194,21 @@ class Acrobot(Env):
             )
         ddtheta1 = -(d2 * ddtheta2 + phi1) / d1
         return (dtheta1, dtheta2, ddtheta1, ddtheta2, 0.0)
+
+    def render(self, mode="human"):
+        def draw(ax, state):
+            a, b = state[:2]
+            x = self.LINK_LENGTH_1 * np.sin(a)
+            y = -self.LINK_LENGTH_1 * np.cos(a)
+            tip_x = x + self.LINK_LENGTH_2 * np.sin(a + b)
+            tip_y = y - self.LINK_LENGTH_2 * np.cos(a + b)
+            bound = self.LINK_LENGTH_1 + self.LINK_LENGTH_2 + 0.2
+            ax.set(xlim=(-bound, bound), ylim=(-bound, bound))
+            ax.axhline(1, color="gray", linestyle="--")
+            ax.plot([0, x, tip_x], [0, y, tip_y], "o-", lw=9, ms=12,
+                    color="teal", markerfacecolor="gold")
+
+        return render_frame(self, mode, (500, 500), draw)
 
 
 def wrap(x, m, M):
@@ -292,40 +309,3 @@ def rk4(derivs, y0, t, *args, **kwargs):
         yout = yout.at[i + 1].set(y0 + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4))
 
     return yout
-
-    def render(self, mode="human"):
-        from gym.envs.classic_control import rendering
-
-        s = self.state
-
-        if self.viewer is None:
-            self.viewer = rendering.Viewer(500, 500)
-            bound = self.LINK_LENGTH_1 + self.LINK_LENGTH_2 + 0.2  # 2.2 for default
-            self.viewer.set_bounds(-bound, bound, -bound, bound)
-
-        if s is None:
-            return None
-
-        p1 = [-self.LINK_LENGTH_1 * cos(s[0]), self.LINK_LENGTH_1 * sin(s[0])]
-
-        p2 = [
-            p1[0] - self.LINK_LENGTH_2 * cos(s[0] + s[1]),
-            p1[1] + self.LINK_LENGTH_2 * sin(s[0] + s[1]),
-        ]
-
-        xys = np.array([[0, 0], p1, p2])[:, ::-1]
-        thetas = [s[0] - pi / 2, s[0] + s[1] - pi / 2]
-        link_lengths = [self.LINK_LENGTH_1, self.LINK_LENGTH_2]
-
-        self.viewer.draw_line((-2.2, 1), (2.2, 1))
-        for ((x, y), th, llen) in zip(xys, thetas, link_lengths):
-            l, r, t, b = 0, llen, 0.1, -0.1
-            jtransform = rendering.Transform(rotation=th, translation=(x, y))
-            link = self.viewer.draw_polygon([(l, b), (l, t), (r, t), (r, b)])
-            link.add_attr(jtransform)
-            link.set_color(0, 0.8, 0.8)
-            circ = self.viewer.draw_circle(0.1)
-            circ.set_color(0.8, 0.8, 0)
-            circ.add_attr(jtransform)
-
-        return self.viewer.render(return_rgb_array=mode == "rgb_array")

@@ -11,17 +11,18 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-from os import path
-
 import jax
 import jax.numpy as jnp
 import numpy as ojnp
 from scipy.optimize._numdiff import approx_derivative as scipy_approx_derivative
 
+from deluca.envs.classic._rendering import render_frame
 from deluca.envs.core import Env
 
 
 def approx_derivative(f, x, method):
+    if isinstance(method, str):
+        method = {"alg": method}
     if "alg" in method:
         if method["alg"] in ["2-point", "3-point", "cs"]:  # grid-based finite differences
             if "rel_step" in method:
@@ -69,7 +70,6 @@ class PlanarQuadrotor(Env):
         self.last_u = jnp.zeros((2,))
 
         def f(x, u):
-            self.nsamples += 1
             state = x
             x, y, th, xdot, ydot, thdot = state
             u1, u2 = u[:2]
@@ -117,6 +117,9 @@ class PlanarQuadrotor(Env):
                 jax.hessian(c, argnums=0),
                 jax.hessian(c, argnums=1),
             )
+            for name in ("f_x", "f_u", "c_x", "c_u", "c_xx", "c_uu"):
+                setattr(self, name, jax.jit(getattr(self, name)))
+
         else:
             self.f, self.f_x, self.f_u = f, f_x, f_u
             self.c, self.c_x, self.c_u, self.c_xx, self.c_uu = c, c_x, c_u, c_xx, c_uu
@@ -127,33 +130,26 @@ class PlanarQuadrotor(Env):
 
     def step(self, u):
         self.last_u, self.h = u, self.h + 1
+        cost = self.c(self.state, u)
         self.state = self.f(self.state, u)
-        return self.state, self.c(self.state, u), False, {}
+        self.nsamples += 1
+        return self.state, cost, False, {}
 
     def render(self, mode="human"):
-        if self.viewer is None:
-            from gym.envs.classic_control import rendering
+        def draw(ax, state):
+            from matplotlib.transforms import Affine2D
 
-            self.viewer = rendering.Viewer(1000, 1000)
-            self.viewer.set_bounds(-1.2, 1.2, -1.2, 1.2)
-            fname = path.dirname(__file__) + "/assets/drone.png"
-            self.img = rendering.Image(fname, 0.4, 0.17)
-            self.img.set_color(1.0, 1.0, 1.0)
-            self.imgtrans = rendering.Transform()
-            self.img.add_attr(self.imgtrans)
-            fnamewind = path.dirname(__file__) + "/assets/wind.png"
-            self.imgwind = rendering.Image(fnamewind, 2.4, 2.4)
-            self.imgwind.set_color(0.5, 0.5, 0.5)
-            self.imgtranswind = rendering.Transform()
-            self.imgwind.add_attr(self.imgtranswind)
+            x, y, angle = state[:3]
+            ax.set(xlim=(-1.3, 1.3), ylim=(-1.3, 1.3))
+            ax.axhline(0, color="lightgray")
+            ax.axvline(0, color="lightgray")
+            ax.plot(*self.goal_state[:2], marker="x", ms=12, color="teal")
+            pose = Affine2D().rotate(angle).translate(x, y) + ax.transData
+            ax.plot([-self.l, self.l], [0, 0], transform=pose, lw=9, color="slategray")
+            ax.plot(0, 0, "o", transform=pose, ms=20, color="midnightblue")
+            for offset, color in [(-self.l, "steelblue"), (self.l, "indianred")]:
+                ax.plot([offset, offset], [0, 0.05], transform=pose, lw=6, color="black")
+                ax.plot([offset - 0.08, offset + 0.08], [0.05, 0.05],
+                        transform=pose, lw=6, color=color)
 
-        self.viewer.add_onetime(self.imgwind)
-        self.viewer.add_onetime(self.img)
-        self.imgtrans.set_translation(self.state[0], self.state[1] + 0.04)
-        self.imgtrans.set_rotation(self.state[2])
-        return self.viewer.render(return_rgb_array=mode == "rgb_array")
-
-    def close(self):
-        if self.viewer:
-            self.viewer.close()
-            self.viewer = None
+        return render_frame(self, mode, (1000, 1000), draw)

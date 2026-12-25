@@ -6,9 +6,11 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       MPLBACKEND: Agg
+      OPENBLAS_NUM_THREADS: "1"
+      OMP_NUM_THREADS: "1"
     steps:
       - uses: actions/checkout@v6
         with:
@@ -22,3 +24,5 @@ jobs:
           python -m pip check
       - name: Run tests
         run: python -m pytest -q --cov=deluca --cov-report=term --cov-config=setup.cfg
+      - name: Run the notebooks in isolated IPython processes
+        run: python scripts/check_notebooks.py

@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 
 def default_reward(state, action):
-    jnp.square(jnp.linalg.norm(state)) + jnp.square(jnp.linalg.norm(action))
+    return -(jnp.sum(jnp.square(state)) + jnp.sum(jnp.square(action)))
 
 
 def make_env(cls, *args, **kwargs):
@@ -103,6 +103,6 @@ class Env(JaxObject, gym.Env):
         return jax.hessian(func, argnums=(0, 1))(state, action)
 
     def close(self):
-        if self.viewer:
+        if getattr(self, "viewer", None):
             self.viewer.close()
             self.viewer = None

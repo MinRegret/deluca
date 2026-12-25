@@ -11,164 +11,130 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""deluca.agents._adaptive"""
+"""Adaptive control with a growing set of experts."""
 from numbers import Real
 from typing import Callable
 
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import grad
-from jax import jit
 
-from deluca.agents._lqr import LQR
+from deluca.agents._gpc import GPC, _action, quad_loss
 from deluca.agents.core import Agent
-from deluca.agents._gpc import GPC
 
-def quad_loss(x: jnp.ndarray, u: jnp.ndarray) -> Real:
-    """
-    Quadratic loss.
-
-    Args:
-        x (jnp.ndarray):
-        u (jnp.ndarray):
-
-    Returns:
-        Real
-    """
-    return jnp.sum(x.T @ x + u.T @ u)
 
 def lifetime(x, lower_bound):
-  l = 4
-  while x % 2 == 0:
-    l *= 2
-    x /= 2
-
-  return max(lower_bound,  l + 1)
+    if x <= 0:
+        raise ValueError("Expert index must be positive")
+    length = 4
+    while x % 2 == 0:
+        length *= 2
+        x //= 2
+    return max(lower_bound, length + 1)
 
 
 class Adaptive(Agent):
-      def __init__(
-          self,
-          T: int,
-          base_controller,
-          A: jnp.ndarray,
-          B: jnp.ndarray,
-          cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
-          HH: int = 10,
-          eta: Real = 0.5,
-          eps: Real = 1e-6,
-          inf: Real = 1e6,
-          life_lower_bound: int = 100,
-          expert_density: int = 64
-      ) -> None:
+    """DeLuca's deterministic highest-weight expert variant.
 
-        self.A, self.B = A, B
+    Experts share observed disturbances and are evaluated by truncated
+    rollouts. The randomized sampling guarantee of MARC does not apply.
+    """
+
+    def __init__(
+        self,
+        T: int,
+        base_controller,
+        A: jnp.ndarray,
+        B: jnp.ndarray,
+        cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
+        HH: int = 10,
+        eta: Real = 0.5,
+        eps: Real = 1e-6,
+        inf: Real = 1e6,
+        life_lower_bound: int = 100,
+        expert_density: int = 64,
+    ) -> None:
+        if min(T, HH, expert_density) < 1 or not 0 < eps <= inf:
+            raise ValueError("Invalid horizon, expert density or weight bounds")
         self.n, self.m = B.shape
-
-        cost_fn = cost_fn or quad_loss
-
-        self.base_controller = base_controller
-        self.cost_fn = cost_fn
-
-        # Start From Uniform Distribution
-        self.T = T
-        self.weights = np.zeros(T)
-        self.weights[0] = 1.
-
-        # Track current timestep
-        self.t, self.expert_density = 0, expert_density
-
-        # Store Model Hyperparameters
-        self.eta, self.eps, self.inf = eta, eps, inf
-
-        # State and Action
+        self.cost_fn = cost_fn = cost_fn or quad_loss
+        self.t = 0
         self.x, self.u = jnp.zeros((self.n, 1)), jnp.zeros((self.m, 1))
-
-        # Alive set
-        self.alive = jnp.zeros((T,)).at[0].set(1)
-
-        # Precompute time of death at initialization
-        self.tod = np.arange(T)
-        for i in range(1, T):
-          self.tod[i] = i + lifetime(i, life_lower_bound)
-        self.tod[0] = max(life_lower_bound, expert_density)  # Keep the first expert until its successor.
-
-        # Maintain Dictionary of Active Learners
-        self.learners = {}
-        self.learners[0] = base_controller(A, B, cost_fn=cost_fn)
-
         self.w = jnp.zeros((HH, self.n, 1))
+        self.weights = np.zeros(T)
+        self.weights[0] = 1.0
+        self.alive = np.zeros(T, dtype=bool)
+        self.alive[0] = True
+        self.tod = np.full(T, T)
+        # Keep each expert at least until its successor has been initialized.
+        self.tod[0] = max(life_lower_bound, expert_density)
+        for i in range(expert_density, T, expert_density):
+            self.tod[i] = i + max(expert_density, lifetime(i, life_lower_bound))
+        self.learners = {0: base_controller(A, B, cost_fn=cost_fn)}
+
+        @jax.jit
+        def gpc_loss(K, M, history, A, B, x, w):
+            # Passing arrays explicitly lets all experts reuse the same
+            # compiled scan without freezing their changing parameters.
+            def advance(carry, disturbance):
+                state, history = carry
+                action = _action(K, M, state, history)
+                state = A @ state + B @ action + disturbance
+                history = jnp.roll(history, -1, axis=0).at[-1].set(disturbance)
+                return (state, history), None
+
+            (state, history), _ = jax.lax.scan(advance, (x, history), w)
+            return cost_fn(state, _action(K, M, state, history))
 
         def policy_loss(controller, A, B, x, w):
             if isinstance(controller, GPC):
-                # Use simulated disturbances after the first observed transition.
-                def advance(carry, disturbance):
-                    state, history = carry
-                    action = controller._action_from_history(state, history)
-                    state = A @ state + B @ action + disturbance
-                    history = jnp.roll(history, -1, axis=0).at[-1].set(disturbance)
-                    return (state, history), None
+                history = controller._next_history(x)
+                return gpc_loss(controller.K, controller.M, history, A, B, x, w)
 
-                initial = (x, controller._next_history(x))
-                (state, history), _ = jax.lax.scan(advance, initial, w)
-                return cost_fn(state, controller._action_from_history(state, history))
+            def evolve(x, disturbance):
+                return A @ x + B @ controller.get_action(x) + disturbance, None
 
-            def evolve(x, h):
-                """Evolve function"""
-                return A @ x + B @ controller.get_action(x) + w[h], None
-
-            final_state, _ = jax.lax.scan(evolve, x, jnp.arange(HH))
+            final_state, _ = jax.lax.scan(evolve, x, w)
             return cost_fn(final_state, controller.get_action(final_state))
 
         self.policy_loss = policy_loss
 
+    def __call__(self, x, A, B):
+        if self.t >= self.T:
+            raise IndexError("Adaptive horizon exhausted")
+        x = jnp.asarray(x)
+        column = x.reshape(-1, 1)
+        disturbance = column - self.A @ self.x - self.B @ self.u
+        self.w = jnp.roll(self.w, -1, axis=0).at[-1].set(disturbance)
+        self.u = self.learners[np.argmax(self.weights)].get_action(column)
 
-      def __call__(self, x, A, B):
-
-        play_i = np.argmax(self.weights)
-        previous_u = self.u
-        self.u = self.learners[play_i].get_action(x)
-
-        # Update alive models
-        for i in np.flatnonzero(self.alive):
-            loss_i = self.policy_loss(self.learners[i],A, B, x, self.w)
-            self.weights[i] *= np.exp(-self.eta * loss_i)
-            self.weights[i] = min(max(self.weights[i], self.eps), self.inf)
-            self.learners[i].update(x, u=self.u)
+        for i, learner in self.learners.items():
+            loss = self.policy_loss(learner, A, B, column, self.w)
+            self.weights[i] = np.clip(
+                self.weights[i] * np.exp(-self.eta * float(loss)), self.eps, self.inf
+            )
+            learner.update(column, u=self.u)
+            if isinstance(learner, GPC):
+                # On the next arrival this is the transition that generated x.
+                learner.A, learner.B = A, B
 
         self.t += 1
+        if self.t < self.T:
+            if self.t % self.expert_density == 0:
+                self.alive[self.t] = True
+                self.weights[self.t] = self.eps
+                learner = self.base_controller(A, B, cost_fn=self.cost_fn)
+                if isinstance(learner, GPC):
+                    learner.state, learner.action = column, self.u
+                else:
+                    learner.x = column
+                self.learners[self.t] = learner
 
-        # One is born every expert_density steps
-        if self.t < self.T and self.t % self.expert_density == 0:
-            self.alive = self.alive.at[self.t].set(1)
-            self.weights[self.t] = self.eps
-            self.learners[self.t] = self.base_controller(A, B, cost_fn=self.cost_fn)
-            if isinstance(self.learners[self.t], GPC):
-                self.learners[self.t].state = x
-                self.learners[self.t].action = self.u
-            else:
-                self.learners[self.t].x = x
+            for i in np.flatnonzero(self.alive & (self.tod == self.t)):
+                self.alive[i] = False
+                del self.learners[i]
+                self.weights[i] = 0
 
-        # At most one dies
-        kill_list = jnp.where(self.tod == self.t)
-        if len(kill_list[0]):
-            kill = int(kill_list[0][0])
-            if(self.alive[kill]):
-                self.alive = self.alive.at[kill].set(0)
-                del self.learners[kill]
-                self.weights[kill] = 0
-
-        # Rescale
-        max_w = np.max(self.weights)
-        if(max_w<1):
-            self.weights /= max_w
-
-        # Get new noise (will be located at w[-1])
-        self.w = self.w.at[0].set(x - self.A @ self.x - self.B @ previous_u)
-        self.w = jnp.roll(self.w, -1, axis = 0)
-
-        # Update System
-        self.x, self.A, self.B = x, A, B
-
-        return self.u
+        self.weights /= min(1, np.max(self.weights))
+        self.x, self.A, self.B = column, A, B
+        return self.u.ravel() if x.ndim == 1 else self.u

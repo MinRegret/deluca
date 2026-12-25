@@ -12,31 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """deluca.agents._gpc"""
+from functools import partial
 from numbers import Real
 from typing import Callable
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-from jax import grad
-from jax import jit
 
 from deluca.agents._lqr import LQR
 from deluca.agents.core import Agent
 
 
-def quad_loss(x: jnp.ndarray, u: jnp.ndarray) -> Real:
-    """
-    Quadratic loss.
+def quad_loss(x: jnp.ndarray, u: jnp.ndarray, Q=None, R=None) -> Real:
+    """Weighted stage cost with identity defaults for both terms."""
+    Qx = x if Q is None else Q @ x
+    Ru = u if R is None else R @ u
+    return jnp.sum(x * Qx) + jnp.sum(u * Ru)
 
-    Args:
-        x (jnp.ndarray):
-        u (jnp.ndarray):
 
-    Returns:
-        Real
-    """
-    return jnp.sum(x.T @ x + u.T @ u)
+def _action(K, M, state, history):
+    return -K @ state + jnp.sum(M @ history[-M.shape[0] :], axis=0)
 
 
 class GPC(Agent):
@@ -53,6 +48,7 @@ class GPC(Agent):
         HH: int = 2,
         lr_scale: Real = 0.005,
         decay: bool = True,
+        radius: Real = None,
     ) -> None:
         """
         Description: Initialize the dynamics of the model.
@@ -68,17 +64,21 @@ class GPC(Agent):
             H (postive int): history of the controller
             HH (positive int): history of the system
             lr_scale (Real):
-            lr_scale_decay (Real):
+            radius (Real): optional Frobenius norm bound for M.
             decay (Real):
         """
 
-        cost_fn = cost_fn or quad_loss
+        if H < 1 or HH < 0 or (radius is not None and radius <= 0):
+            raise ValueError("Require H >= 1, HH >= 0, and positive radius")
+        cost_fn = cost_fn or partial(quad_loss, Q=Q, R=R)
 
         d_state, d_action = B.shape  # State & Action Dimensions
 
         self.A, self.B = A, B  # System Dynamics
 
-        self.t = 0  # Time Counter (for decaying learning rate)
+        if start_time < 0:
+            raise ValueError("start_time must be nonnegative")
+        self.t = start_time  # Time counter for the learning rate
 
         self.H, self.HH = H, HH
 
@@ -86,7 +86,6 @@ class GPC(Agent):
 
         # Model Parameters
         # initial linear policy and perturbation contributions
-        # TODO: need to address problem of LQR with jax.lax.scan
         self.K = K if K is not None else LQR(self.A, self.B, Q, R).K
 
         self.M = jnp.zeros((H, d_action, d_state))
@@ -103,24 +102,23 @@ class GPC(Agent):
 
         self.last_h_noises = last_h_noises
 
-        def policy_loss(M, w):
+        def policy_loss(M, w, A, B, K):
             """Surrogate cost function"""
 
             def action(state, h):
                 """Action function"""
-                return -self.K @ state + jnp.tensordot(
-                    M, jax.lax.dynamic_slice_in_dim(w, h, H), axes=([0, 2], [0, 1])
-                )
+                return _action(K, M, state, jax.lax.dynamic_slice_in_dim(w, h, H))
 
             def evolve(state, h):
                 """Evolve function"""
-                return self.A @ state + self.B @ action(state, h) + w[h + H], None
+                return A @ state + B @ action(state, h) + w[h + H], None
 
-            final_state, _ = jax.lax.scan(evolve, np.zeros((d_state, 1)), np.arange(HH))
+            final_state, _ = jax.lax.scan(evolve, jnp.zeros_like(w[0]), jnp.arange(HH))
             return cost_fn(final_state, action(final_state, HH))
 
-        self.policy_loss = policy_loss
-        self.grad = jit(grad(policy_loss))
+        gradient = jax.jit(jax.grad(policy_loss))
+        self.policy_loss = lambda M, w: policy_loss(M, w, self.A, self.B, self.K)
+        self.grad = lambda M, w: gradient(M, w, self.A, self.B, self.K)
 
     def __call__(self, state: jnp.ndarray) -> jnp.ndarray:
         """
@@ -137,39 +135,27 @@ class GPC(Agent):
         self.update(state, action)
         return action
 
-    def update(self, state: jnp.ndarray, u:jnp.ndarray) -> None:
-        """
-        Description: update agent internal state.
-
-        Args:
-            state (jnp.ndarray):
-
-        Returns:
-            None
-        """
+    def update(self, state, u):
         self.noise_history = self._next_history(state)
-
         delta_M = self.grad(self.M, self.noise_history)
-
-        lr = self.lr_scale
-        lr *= (1/ (self.t+1)) if self.decay else 1
+        lr = self.lr_scale / jnp.where(self.decay, self.t + 1, 1)
         self.M -= lr * delta_M
-
-        # update state
-        self.state, self.action = state, u
-
+        if self.radius is not None:
+            self.M *= self.radius / jnp.maximum(self.radius, jnp.linalg.norm(self.M))
+        self.state = jnp.asarray(state).reshape(-1, 1)
+        self.action = jnp.asarray(u).reshape(-1, 1)
         self.t += 1
 
     def _next_history(self, state):
         """Include the disturbance observed on arrival, without mutating the agent."""
-        noise = state - self.A @ self.state - self.B @ self.action
+        noise = jnp.asarray(state).reshape(-1, 1) - self.A @ self.state - self.B @ self.action
         return jnp.roll(self.noise_history, -1, axis=0).at[-1].set(noise)
 
-    def get_action(self, state: jnp.ndarray) -> jnp.ndarray:
+    def get_action(self, state):
         """Choose the current action without advancing the controller."""
         return self._action_from_history(state, self._next_history(state))
 
     def _action_from_history(self, state, history):
-        return -self.K @ state + jnp.tensordot(
-            self.M, history[-self.H :], axes=([0, 2], [0, 1])
-        )
+        state = jnp.asarray(state)
+        u = _action(self.K, self.M, state.reshape(-1, 1), history)
+        return u.ravel() if state.ndim == 1 else u

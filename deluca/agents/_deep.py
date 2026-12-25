@@ -16,18 +16,14 @@ from numbers import Real
 
 import jax
 import jax.numpy as jnp
-import numpy as np
-import functools
 
 from deluca.agents.core import Agent
-from deluca.envs.core import Env
 from deluca.utils import Random
 
 # generic deep controller for 1-dimensional discrete non-negative action space
 class Deep(Agent):
     """
-    Generic deep controller that uses zero-order methods to train on an
-    environment.
+    Episodic REINFORCE with a linear softmax policy.
     """
 
     def __init__(
@@ -54,7 +50,7 @@ class Deep(Agent):
         """
         # Create gym and seed numpy
         self.env_state_size = int(env_state_size)
-        self.action_space = action_space
+        self.action_space = jnp.asarray(action_space)
         self.max_episode_length = max_episode_length
         self.lr = learning_rate
         self.gamma = gamma
@@ -87,13 +83,14 @@ class Deep(Agent):
         self.current_episode_reward = 0
         self.episode_rewards = jnp.zeros(self.max_episode_length)
         self.episode_grads = jnp.zeros((self.max_episode_length, self.W.shape[0], self.W.shape[1]))
-        
+
         # dummy values for attrs, needed to inform scan of traced shapes
         self.state = jnp.zeros((self.env_state_size,))
+        self.action_index = 0
         self.action = self.action_space[0]
         ones = jnp.ones((len(self.action_space),))
         self.probs = ones * 1/jnp.sum(ones)
-        
+
     def policy(self, state: jnp.ndarray, w: jnp.ndarray) -> jnp.ndarray:
         """
         Description: Policy that maps state to action parameterized by w
@@ -102,9 +99,7 @@ class Deep(Agent):
             state (jnp.ndarray):
             w (jnp.ndarray):
         """
-        z = jnp.dot(state, w)
-        exp = jnp.exp(z)
-        return exp / jnp.sum(exp)
+        return jax.nn.softmax(jnp.dot(state, w))
 
     def softmax_grad(self, softmax: jnp.ndarray) -> jnp.ndarray:
         """
@@ -127,13 +122,11 @@ class Deep(Agent):
             jnp.ndarray: action to take
         """
         self.state = state
-        self.probs = self.policy(state, self.W)        
-        self.action = jax.random.choice(
-            self.random.generate_key(), 
-            a=self.action_space, 
-            p=self.probs
+        self.probs = self.policy(state, self.W)
+        self.action_index = jax.random.choice(
+            self.random.generate_key(), a=len(self.action_space), p=self.probs
         )
-
+        self.action = self.action_space[self.action_index]
         return self.action
 
     def feed(self, reward: Real) -> None:
@@ -146,8 +139,8 @@ class Deep(Agent):
         Returns:
             None
         """
-        dsoftmax = self.softmax_grad(self.probs)[self.action, :]
-        dlog = dsoftmax / self.probs[self.action]
+        # The score is indexed by category, even for labels such as [-1, 1].
+        dlog = jax.nn.one_hot(self.action_index, len(self.action_space)) - self.probs
         grad = self.state.reshape(-1, 1) @ dlog.reshape(1, -1)
 
         self.episode_rewards = self.episode_rewards.at[self.current_episode_length].set(reward)
@@ -157,7 +150,7 @@ class Deep(Agent):
     def update(self) -> None:
         """
         Description: update weights
-        
+
         Args:
             None
 

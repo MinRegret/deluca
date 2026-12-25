@@ -59,7 +59,7 @@ class BalloonLung(Lung):
         self.C = C
         self.R = R
         self.PC = PC
-        self.P0 = 0.0
+        self.P0 = P0
         self.leak = leak
         self.peep_valve = peep_valve
         self.time = 0.0
@@ -123,5 +123,6 @@ class BalloonLung(Lung):
         self.state = self.dynamics(self.state, action)
 
         self.time += self.dt
+        self.target = self.waveform.at(self.time)
 
         return self.observation, reward, False, {}

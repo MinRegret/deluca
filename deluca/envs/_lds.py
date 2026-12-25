@@ -52,13 +52,18 @@ class LDS(Env):
             else jax.numpy.identity(self.state_size)
         )
 
-        self.t = 0
-
+        if self.C.ndim != 2 or self.C.shape[1] != self.state_size:
+            raise ValueError("Observation matrix C has incompatible state dimension")
         self.reset()
 
-    def step(self, action):
-        self.state = self.A @ self.state + self.B @ action
+    def step(self, action, disturbance=0.0):
+        """Apply known input and optional process noise before measuring C x."""
+        u = jax.numpy.asarray(action).reshape(self.B.shape[1], 1)
+        w = jax.numpy.asarray(disturbance).reshape(-1, 1)
+        self.state = self.A @ self.state + self.B @ u + w
         self.obs = self.C @ self.state
+        self.t += 1
+        return self.obs
 
     @jax.jit
     def dynamics(self, state, action):
@@ -66,5 +71,7 @@ class LDS(Env):
         return new_state
 
     def reset(self):
+        self.t = 0
         self.state = jax.random.normal(self.random.generate_key(), shape=(self.state_size, 1))
         self.obs = self.C @ self.state
+        return self.obs

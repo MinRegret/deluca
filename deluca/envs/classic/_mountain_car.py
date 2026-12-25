@@ -29,6 +29,7 @@ import jax.numpy as jnp
 import numpy as np
 from gym import spaces
 
+from deluca.envs.classic._rendering import render_frame
 from deluca.envs.core import Env
 from deluca.utils import Random
 
@@ -57,10 +58,10 @@ class MountainCar(Env):
             low=self.low_state, high=self.high_state, dtype=np.float32
         )
         self.nsamples = 0
-        
-        # @jax.jit
+        self.viewer = None
+
         def _dynamics(state, action):
-            self.nsamples += 1
+            action = jnp.asarray(action).reshape(())
             position = state[0]
             velocity = state[1]
 
@@ -72,20 +73,17 @@ class MountainCar(Env):
             position += velocity
             position = jnp.clip(position, self.min_position, self.max_position)
             reset_velocity = (position == self.min_position) & (velocity < 0)
-            # print('state.shape = ' + str(state.shape))
-            # print('position.shape = ' + str(position.shape))
-            # print('velocity.shape = ' + str(velocity.shape))
-            # print('reset_velocity.shape = ' + str(reset_velocity.shape))
-            velocity = jax.lax.cond(reset_velocity[0], lambda x: jnp.zeros((1,)), lambda x: x, velocity)
-            # print('velocity.shape AFTER = ' + str(velocity.shape))
+            velocity = jnp.where(reset_velocity, 0.0, velocity)
             return jnp.reshape(jnp.array([position, velocity]), (2,))
-        
+
         @jax.jit
         def c(x, u):
-            position, velocity = self.state[0], self.state[1]
+            # The goal bonus belongs to the transition that reaches the goal.
+            position, velocity = _dynamics(x, u)
             done = (position >= self.goal_position) & (velocity >= self.goal_velocity)
-            return -100.0 * done + 0.1*(u[0]+1)**2
-        self.reward_fn = c
+            return -100.0 * done + 0.1 * jnp.sum(jnp.square(u))
+
+        self.reward_fn = lambda x, u: -c(x, u)
         self.dynamics = _dynamics
         self.f, self.f_x, self.f_u = (
                 _dynamics,
@@ -99,27 +97,22 @@ class MountainCar(Env):
                 jax.hessian(c, argnums=0),
                 jax.hessian(c, argnums=1),
             )
-                           
+
+        for name in ("f_x", "f_u", "c_x", "c_u", "c_xx", "c_uu"):
+            setattr(self, name, jax.jit(getattr(self, name)))
 
         self.reset()
 
     def step(self, action):
-        self.state = self.dynamics(self.state, action)
-        position = self.state[0]
-        velocity = self.state[1]
-
-        # Convert a possible numpy bool to a Python bool.
-        done = (position >= self.goal_position) & (velocity >= self.goal_velocity)
-
-        # reward = 100.0 * done
-        # reward -= jnp.power(action, 2) * 0.1
         reward = self.reward_fn(self.state, action)
-
+        self.state = self.dynamics(self.state, action)
+        self.nsamples += 1
+        done = (self.state[0] >= self.goal_position) & (self.state[1] >= self.goal_velocity)
         return self.state, reward, done, {}
 
     def reset(self):
         self.state = jnp.array(
-            [jax.random.uniform(self.random.generate_key(), minval=-0.6, maxval=0.4), 0]
+            [jax.random.uniform(self.random.generate_key(), minval=-0.6, maxval=-0.4), 0]
         )
         return self.state
 
@@ -127,57 +120,23 @@ class MountainCar(Env):
         return jnp.sin(3 * xs) * 0.45 + 0.55
 
     def render(self, mode="human"):
-        screen_width = 600
-        screen_height = 400
+        def draw(ax, state):
+            from matplotlib.patches import Circle, Rectangle
+            from matplotlib.transforms import Affine2D
 
-        world_width = self.max_position - self.min_position
-        scale = screen_width / world_width
-        carwidth = 40
-        carheight = 20
+            xs = np.linspace(self.min_position, self.max_position, 200)
+            ax.set(xlim=(self.min_position, self.max_position), ylim=(0, 1.2))
+            ax.plot(xs, self._height(xs), color="slategray", lw=2)
+            goal = self.goal_position
+            top = float(self._height(goal)) + 0.15
+            ax.plot([goal, goal], [top - 0.15, top], color="black")
+            ax.fill([goal, goal + 0.08, goal], [top, top - 0.02, top - 0.04], color="gold")
 
-        if self.viewer is None:
-            from gym.envs.classic_control import rendering
+            x = state[0]
+            angle = math.atan(1.35 * math.cos(3 * x))
+            pose = Affine2D().rotate(angle).translate(x, float(self._height(x))) + ax.transData
+            ax.add_patch(Rectangle((-0.06, 0.025), 0.12, 0.06, transform=pose, color="teal"))
+            for wheel in (-0.035, 0.035):
+                ax.add_patch(Circle((wheel, 0.025), 0.024, transform=pose, color="black"))
 
-            self.viewer = rendering.Viewer(screen_width, screen_height)
-            xs = np.linspace(self.min_position, self.max_position, 100)
-            ys = self._height(xs)
-            xys = list(zip((xs - self.min_position) * scale, ys * scale))
-
-            self.track = rendering.make_polyline(xys)
-            self.track.set_linewidth(4)
-            self.viewer.add_geom(self.track)
-
-            clearance = 10
-
-            l, r, t, b = -carwidth / 2, carwidth / 2, carheight, 0
-            car = rendering.FilledPolygon([(l, b), (l, t), (r, t), (r, b)])
-            car.add_attr(rendering.Transform(translation=(0, clearance)))
-            self.cartrans = rendering.Transform()
-            car.add_attr(self.cartrans)
-            self.viewer.add_geom(car)
-            frontwheel = rendering.make_circle(carheight / 2.5)
-            frontwheel.set_color(0.5, 0.5, 0.5)
-            frontwheel.add_attr(rendering.Transform(translation=(carwidth / 4, clearance)))
-            frontwheel.add_attr(self.cartrans)
-            self.viewer.add_geom(frontwheel)
-            backwheel = rendering.make_circle(carheight / 2.5)
-            backwheel.add_attr(rendering.Transform(translation=(-carwidth / 4, clearance)))
-            backwheel.add_attr(self.cartrans)
-            backwheel.set_color(0.5, 0.5, 0.5)
-            self.viewer.add_geom(backwheel)
-            flagx = (self.goal_position - self.min_position) * scale
-            flagy1 = self._height(self.goal_position) * scale
-            flagy2 = flagy1 + 50
-            flagpole = rendering.Line((flagx, flagy1), (flagx, flagy2))
-            self.viewer.add_geom(flagpole)
-            flag = rendering.FilledPolygon(
-                [(flagx, flagy2), (flagx, flagy2 - 10), (flagx + 25, flagy2 - 5)]
-            )
-            flag.set_color(0.8, 0.8, 0)
-            self.viewer.add_geom(flag)
-
-        pos = self.state[0]
-        self.cartrans.set_translation((pos - self.min_position) * scale, self._height(pos) * scale)
-        self.cartrans.set_rotation(math.cos(3 * pos))
-
-        return self.viewer.render(return_rgb_array=mode == "rgb_array")
+        return render_frame(self, mode, (600, 400), draw)

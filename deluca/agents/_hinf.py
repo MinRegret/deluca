@@ -11,128 +11,110 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""deluca.agents._hinf"""
-from numbers import Real
-from typing import Tuple
+"""Finite-horizon full-state H-infinity control."""
+
+from numbers import Integral
 
 import jax.numpy as jnp
-from jax.numpy.linalg import inv
+import numpy as np
 
 from deluca.agents.core import Agent
 
 
 class Hinf(Agent):
+    """Minimize sum x'Qx + u'Ru - gamma^2 w'w against additive disturbances.
+
+    The terminal value is zero. K and W use u = -Kx and w = Wx respectively.
+    If gamma is omitted, search for a feasible attenuation by bisection.
     """
-    Hinf: H-infinity controller (approximately).  Solves a lagrangian min-max
-    dynamic program similiar to H-infinity control rescales disturbance to have
-    norm 1.
-    """
 
-    def __init__(
-        self,
-        A: jnp.ndarray,
-        B: jnp.ndarray,
-        T: jnp.ndarray,
-        Q: jnp.ndarray = None,
-        R: jnp.ndarray = None,
-    ) -> None:
-        """
-        Description: initializes the Hinf agent
+    def __init__(self, A, B, T, Q=None, R=None, gamma=None):
+        self.Q = np.eye(B.shape[0]) if Q is None else Q
+        self.R = np.eye(B.shape[1]) if R is None else R
+        self.requested_gamma = gamma
+        self.train(A, B, T)
 
-        Args:
-            A (jnp.ndarray):
-            B (jnp.ndarray):
-            T (jnp.ndarray):
-            Q (jnp.ndarray):
-            R (jnp.ndarray):
-
-        Returns:
-            None
-        """
-        d_x, d_u = B.shape
-
-        if Q is None:
-            self.Q = jnp.identity(d_x, dtype=jnp.float32)
-
-        if R is None:
-            self.R = jnp.identity(d_u, dtype=jnp.float32)
-
-        # self.K, self.W = solve_hinf(A, B, Q, R, T)
-        self.t = 0
-    
     def train(self, A, B, T):
-        self.K, self.W = solve_hinf(A, B, self.Q, self.R, T)
+        self.K, self.W, self.gamma = _solve(A, B, self.Q, self.R, T, self.requested_gamma)
+        self.A, self.B, self.T = A, B, T
+        self.t = 0
 
-    def __call__(self, state) -> jnp.ndarray:
-        """
-        Description: provide an action given a state
-
-        Args:
-            state (jnp.ndarray): the error PID must compensate for
-
-        Returns:
-            action (jnp.ndarray): action to take
-        """
+    def __call__(self, state):
+        if isinstance(self.t, Integral) and self.t >= len(self.K):
+            raise IndexError("Hinf horizon exhausted")
         action = -self.K[self.t] @ state
         self.t += 1
         return action
 
-def solve_hinf(
-    A: jnp.ndarray,
-    B: jnp.ndarray,
-    Q: jnp.ndarray,
-    R: jnp.ndarray,
-    T: jnp.ndarray,
-    gamma_range: Tuple[Real, Real] = (0.1, 10.8),
-) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """
-    Description: solves H-infinity control problem
 
-    Args:
-        A (jnp.ndarray):
-        B (jnp.ndarray):
-        T (jnp.ndarray):
-        Q (jnp.ndarray):
-        R (jnp.ndarray):
-
-    Returns
-        Tuple[jnp.ndarray, jnp.ndarray]:
-    """
-    gamma_low, gamma_high = gamma_range
+def _solve(A, B, Q, R, T, gamma=None, gamma_range=(0.1, 10.8)):
+    A, B, Q, R = (np.asarray(v, dtype=float) for v in (A, B, Q, R))
     n, m = B.shape
-    M = [jnp.zeros(shape=(n, n))] * (T + 1)
-    K = [jnp.zeros(shape=(m, n))] * T
-    W = [jnp.zeros(shape=(n, 1))] * T
+    if T < 1 or int(T) != T:
+        raise ValueError("T must be a positive integer")
+    if not np.allclose(Q, Q.T) or np.linalg.eigvalsh(Q).min() < -1e-12:
+        raise ValueError("Q must be positive semidefinite")
+    if not np.allclose(R, R.T) or np.linalg.eigvalsh(R).min() <= 0:
+        raise ValueError("R must be positive definite")
+    T = int(T)
 
-    while gamma_high - gamma_low > 0.01:
-        K = [jnp.zeros(shape=(m, n))] * T
-        W = [jnp.zeros(shape=(n, 1))] * T
+    def backward(bound):
+        # Eliminate w before minimizing in u. Strict concavity in w is
+        # required at every stage, even if the Riccati inverse would exist.
+        P = np.zeros((n, n))
+        K = np.empty((T, m, n))
+        W = np.empty((T, n, n))
+        for t in reversed(range(T)):
+            D = bound**2 * np.eye(n) - P
+            if np.linalg.eigvalsh(D).min() <= 0:
+                return None
+            response = np.linalg.solve(D, P)
+            S = P + P @ response
+            K[t] = np.linalg.solve(R + B.T @ S @ B, B.T @ S @ A)
+            F = A - B @ K[t]
+            W[t] = response @ F
+            P = Q + K[t].T @ R @ K[t] + F.T @ S @ F
+            P = (P + P.T) / 2
+            if not np.isfinite(P).all():
+                return None
+        return K, W
 
-        gamma = 0.5 * (gamma_high + gamma_low)
-        M[T] = Q
-        for t in range(T - 1, -1, -1):
-            Lambda = jnp.eye(n) + (B @ inv(R) @ B.T - gamma ** (-2) * jnp.eye(n)) @ M[t + 1]
-            M[t] = Q + A.T @ M[t + 1] @ inv(Lambda) @ A
-
-            K[t] = -inv(R) @ B.T @ M[t + 1] @ inv(Lambda) @ A
-            W[t] = (gamma ** (-2)) * M[t + 1] @ inv(Lambda) @ A
-            if not is_psd(M[t], gamma):
-                gamma_low = gamma
+    if gamma is not None:
+        bound = float(gamma)
+        result = backward(bound) if 0 < bound < np.inf else None
+        if result is None:
+            raise ValueError("Infeasible gamma for this horizon")
+    else:
+        low, bound = map(float, gamma_range)
+        if not 0 <= low < bound < np.inf:
+            raise ValueError("Expected 0 <= gamma_low < gamma_high < infinity")
+        # The historical upper endpoint is only an initial guess. Never
+        # return the partially computed gains of an infeasible trial.
+        result = backward(bound)
+        for _ in range(64):
+            if result is not None:
                 break
-        if gamma_low != gamma:
-            gamma_high = gamma
-    return K, W
+            low, bound = bound, bound * 2
+            result = backward(bound)
+        if result is None:
+            raise ValueError("Could not bracket a feasible gamma")
+        while bound - low > 0.01:
+            middle = (low + bound) / 2
+            if middle in (low, bound):
+                break
+            candidate = backward(middle)
+            if candidate is None:
+                low = middle
+            else:
+                bound, result = middle, candidate
+    return jnp.asarray(result[0]), jnp.asarray(result[1]), bound
 
 
-def is_psd(P: jnp.ndarray, gamma: Real) -> bool:
-    """
-    Description: check if a matrix is positive semi-definite
+def solve_hinf(A, B, Q, R, T, gamma_range=(0.1, 10.8), *, gamma=None):
+    """Return controller and worst-case disturbance gains for each stage."""
+    return _solve(A, B, Q, R, T, gamma, gamma_range)[:2]
 
-    Args:
-        P (jnp.ndarray): 
-        gamma (Real): 
 
-    Returns:
-        bool: 
-    """
-    return jnp.all(jnp.linalg.eigvals(P) < gamma ** 2 + 1e-5)
+def is_psd(P, gamma):
+    """Legacy predicate for the strict feasibility condition P < gamma² I."""
+    return jnp.all(jnp.linalg.eigvalsh(P) < gamma**2)

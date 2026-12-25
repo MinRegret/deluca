@@ -6,7 +6,7 @@ DeLuca is a JAX library for differentiable simulation and control. It includes p
 
 ## Using the archive
 
-See the [Python 3.12 setup and test instructions](CONTRIBUTING.md) and the [example notebooks](examples/). The archive update replaces obsolete JAX operations and corrects controller updates, including disturbance timing and the GPC rollout horizon. These corrections can change experimental results. Use the original source tree for comparisons with the historical implementation.
+See the [Python 3.12 setup and test instructions](CONTRIBUTING.md) and the [example notebooks](examples/). The [validation notes](VALIDATION.md) map the controllers to the papers and control book, describe the numerical checks, and explain differences from the published algorithms. The corrected code can give different results from the original experiments.
 
 ## Citation
 

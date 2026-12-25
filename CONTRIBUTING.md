@@ -12,9 +12,10 @@ python3.12 -m venv .venv
 python -m pip install -r requirements-test.txt -e .
 python -m pip check
 python -m pytest -q
+python scripts/check_notebooks.py
 ```
 
-The tests cover selected controllers, simulation steps and experiment utilities. The original notebooks may need additional packages or older dependencies.
+The runner checks all 19 notebooks in separate processes. The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
 
 ## Historical material
 

@@ -11,81 +11,85 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""deluca.agents._ilqr
-
-Todos:
-    - Leverage LQR agent
-    - Remove ILQRInner
-"""
+"""Iterative LQR with a zero terminal cost and forward line search."""
 import time
+from numbers import Integral
 
 import jax.numpy as jnp
+import numpy as np
 
 from deluca.agents.core import Agent
 
 
 def iLQR_loop(env, U_initial, T, log=None):
-    U, X, k, K, alpha, t = U_initial, None, None, None, 1.0, 1
-    X, U, c = rollout(env, U)
-    while t <= T:
+    """Fit a trajectory using at most T trial rollouts after initialization."""
+    X, U, c = rollout(env, U_initial)
+    k, K = None, None
+    attempts = 0
+    while attempts < T:
         F, C = f_at_x(env, X, U)
         k, K = LQR(F, C)
-        for alphaC in alpha * 1.1 * 1.1 ** (-jnp.arange(10) ** 2):
-            t += 1
-            XC, UC, cC = rollout(env, U, k, K, X, alphaC)
-            # print('UC = ' + str(UC))
-            print('c = ' + str(c))
-            print('cC = ' + str(cC))
-
-            if log is not None:
-                log.append((t, float(min(c, cC)), env.nsamples))
-            print("iLQR : t = %d, c = %f" % (t, min(c, cC)))
-
-            if cC <= c:
-                X, U, c, alpha = XC, UC, cC, alphaC
+        for alpha in 0.5 ** np.arange(10):
+            if attempts >= T:
                 break
-            if t == T:
-                return X, U, k, K, c
+            attempts += 1
+            XC, UC, trial = rollout(env, U, k, K, X, alpha, initial_state=X[0])
+            if log is not None:
+                log.append((attempts, float(min(c, trial)), getattr(env, "nsamples", None)))
+            if trial < c:
+                X, U, c = XC, UC, trial
+                break
+        else:
+            break
     return X, U, k, K, c
 
 
 def LQR(F, C):
+    """Backward pass. Optional fifth cost derivative is d²c/(du dx)."""
     H, d = len(C), C[0][0].shape[0]
-    K, k = (
-        [None for _ in range(H)],
-        [None for _ in range(H)],
-    )
-    V_x, V_xx = jnp.zeros(d), jnp.zeros((d, d))
-    for h in range(H - 1, -1, -1):
-        f_x, f_u = F[h]
-        c_x, c_u, c_xx, c_uu = C[h]
-        Q_x, Q_u = c_x + f_x.T @ V_x, c_u + f_u.T @ V_x
-        Q_xx, Q_ux, Q_uu = (
-            c_xx + f_x.T @ V_xx @ f_x,
-            f_u.T @ V_xx @ f_x,
-            c_uu + f_u.T @ V_xx @ f_u,
+    K, k = [None] * H, [None] * H
+    V_x, V_xx = np.zeros(d), np.zeros((d, d))
+    for h in reversed(range(H)):
+        f_x, f_u = (np.asarray(v, dtype=float) for v in F[h])
+        c_x, c_u, c_xx, c_uu, *mixed = (np.asarray(v, dtype=float) for v in C[h])
+        Q_x = c_x + f_x.T @ V_x
+        Q_u = c_u + f_u.T @ V_x
+        Q_xx = c_xx + f_x.T @ V_xx @ f_x
+        Q_ux = f_u.T @ V_xx @ f_x + (mixed[0] if mixed else 0)
+        Q_uu = c_uu + f_u.T @ V_xx @ f_u
+        Q_uu = (Q_uu + Q_uu.T) / 2
+
+        # Regularize flat / indefinite control curvature. Keep the full
+        # value update because cancellation requires an unregularized solve.
+        floor = 1e-8 * max(1.0, np.linalg.norm(Q_uu))
+        damping = max(0.0, floor - np.linalg.eigvalsh(Q_uu).min())
+        gains = -np.linalg.solve(
+            Q_uu + damping * np.eye(len(Q_uu)), np.column_stack((Q_u, Q_ux))
         )
-
-        # line may be numerically unstable if Q_uu is the 0 matrix
-        K[h], k[h] = -jnp.linalg.inv(Q_uu) @ Q_ux, -jnp.linalg.inv(Q_uu) @ Q_u 
-        V_x = Q_x - K[h].T @ Q_uu @ k[h]
-        V_xx = Q_xx - K[h].T @ Q_uu @ K[h]
+        k[h], K[h] = gains[:, 0], gains[:, 1:]
+        V_x = Q_x + Q_ux.T @ k[h] + K[h].T @ (Q_u + Q_uu @ k[h])
+        V_xx = Q_xx + Q_ux.T @ K[h] + K[h].T @ (Q_ux + Q_uu @ K[h])
         V_xx = (V_xx + V_xx.T) / 2
-    return k, K
+    return jnp.asarray(k), jnp.asarray(K)
 
 
-def rollout(env, U_old, k=None, K=None, X_old=None, alpha=1.0, render=False):
-    X, U = [None for _ in range(env.H + 1)], [None for _ in range(env.H)]
+def rollout(
+    env, U_old, k=None, K=None, X_old=None, alpha=1.0, render=False, initial_state=None
+):
+    X, U = [None] * (env.H + 1), [None] * env.H
     X[0], cost = env.reset(), 0.0
+    # A randomized reset must not change the objective during line search.
+    if initial_state is not None:
+        X[0] = env.state = initial_state
+    stage_cost = getattr(env, "c", None)
     for h in range(env.H):
-        if k is None:
-            U[h] = U_old[h]
-        else:
-            U[h] = U_old[h] + alpha * k[h] + K[h] @ (X[h] - X_old[h])
-        X[h + 1], instant_cost, _, _ = env.step(U[h])
-        # print('instant_cost = ' + str(instant_cost))
-        # print('cost = ' + str(cost))
-        cost += instant_cost
+        U[h] = U_old[h]
+        if k is not None:
+            U[h] = U[h] + alpha * k[h] + K[h] @ (X[h] - X_old[h])
+        # Differentiate and evaluate the same c(x_t, u_t). The simulator
+        # may report a reward or a post-transition metric instead.
+        X[h + 1], reported, *_ = env.step(U[h])
+        cost += stage_cost(X[h], U[h]) if stage_cost is not None else reported
         if render:
             env.render()
             time.sleep(0.01)
@@ -93,15 +97,13 @@ def rollout(env, U_old, k=None, K=None, X_old=None, alpha=1.0, render=False):
 
 
 def f_at_x(env, X, U):
-    F, C = [None for _ in range(env.H)], [None for _ in range(env.H)]
-    for h in range(env.H):
-        F[h] = env.f_x(X[h], U[h]), env.f_u(X[h], U[h])
-        C[h] = (
-            env.c_x(X[h], U[h]),
-            env.c_u(X[h], U[h]),
-            env.c_xx(X[h], U[h]),
-            env.c_uu(X[h], U[h]),
-        )
+    F, C = [], []
+    for x, u in zip(X, U):
+        F.append((env.f_x(x, u), env.f_u(x, u)))
+        cost = (env.c_x(x, u), env.c_u(x, u), env.c_xx(x, u), env.c_uu(x, u))
+        if hasattr(env, "c_ux"):
+            cost += (env.c_ux(x, u),)
+        C.append(cost)
     return F, C
 
 
@@ -111,26 +113,29 @@ class ILQRInner:
 
     def train(self, T):
         self.log = []
-
-        U = [jnp.zeros(self.env.action_dim) for _ in range(self.env.H)]
+        U = jnp.zeros((self.env.H, self.env.action_dim))
         _, U, _, _, _ = iLQR_loop(self.env, U, T, self.log)
         return U
 
 
 class ILQR(Agent):
+    """Optimize in simulation, then replay the nominal action sequence."""
+
     def __init__(self):
         self.reset()
 
     def train(self, sim, train_steps):
-        self.sim = sim
-        ilqr_agent = ILQRInner(self.sim)
-        self.U = jnp.array(ilqr_agent.train(train_steps))
+        self.U = jnp.asarray(ILQRInner(sim).train(train_steps))
+        self.reset()
 
     def reset(self):
         self.t = 0
 
     def __call__(self, state):
+        if not hasattr(self, "U"):
+            raise RuntimeError("Train ILQR before requesting actions")
+        if isinstance(self.t, Integral) and self.t >= len(self.U):
+            raise IndexError("ILQR horizon exhausted. Call reset() to replay.")
         action = self.U[self.t]
         self.t += 1
-
         return action

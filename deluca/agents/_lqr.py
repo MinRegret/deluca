@@ -13,11 +13,11 @@
 # limitations under the License.
 """deluca.agents._lqr"""
 import jax.numpy as jnp
+import numpy as np
 from scipy.linalg import solve_discrete_are as dare
 
 from deluca.agents.core import Agent
 
-# TODO: need to address problem of LQR with jax.lax.scan
 class LQR(Agent):
     """
     LQR
@@ -41,16 +41,17 @@ class LQR(Agent):
         state_size, action_size = B.shape
 
         if Q is None:
-            Q = jnp.identity(state_size, dtype=jnp.float32)
+            Q = np.eye(state_size)
 
         if R is None:
-            R = jnp.identity(action_size, dtype=jnp.float32)
+            R = np.eye(action_size)
 
-        # solve the ricatti equation
+        # Compute in the DARE solver’s precision, even with JAX x64 disabled.
+        A, B, Q, R = (np.asarray(v, dtype=float) for v in (A, B, Q, R))
         X = dare(A, B, Q, R)
 
         # compute LQR gain
-        self.K = jnp.linalg.inv(B.T @ X @ B + R) @ (B.T @ X @ A)
+        self.K = jnp.asarray(np.linalg.solve(B.T @ X @ B + R, B.T @ X @ A))
 
     def __call__(self, state) -> jnp.ndarray:
         """
