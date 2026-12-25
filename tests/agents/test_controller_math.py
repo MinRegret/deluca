@@ -62,19 +62,25 @@ def test_hinf_search_expands_and_keeps_feasible_solution():
 def test_drc_gradient_includes_past_hypothetical_actions(feedback):
     one = jnp.eye(1)
     agent = DRC(
-        0.5 * one, one, K=feedback * one, m=1, h=2, cost_fn=lambda y, u: jnp.sum(y**2)
+        0.5 * one, one, K=feedback * one, m=1, h=2,
+        cost_fn=lambda y, u: jnp.sum(y**2 + 2 * u**2),
     )
     M = jnp.array([[[0.25]]])
     y_nat = jnp.array([[[3.0]], [[2.0]], [[1.0]]])
-    # Simulate two steps directly, without using Markov operators.
+
+    # Choose disturbances giving baseline-only observations 1, 2, 3.
+    # Replay the full plant directly, without using Markov operators.
     def loss(weight):
-        z = 0.0
+        x = 1.0
         for y in (1.0, 2.0):
-            u = weight * y - feedback * (y + z)
-            z = 0.5 * z + u
-        return (3.0 + z) ** 2
+            w = y + 1 - (0.5 - feedback) * y
+            u = weight * y - feedback * x
+            x = 0.5 * x + u + w
+        return x**2 + 2 * (weight * 3 - feedback * x)**2
 
     reference = (loss(0.25001) - loss(0.24999)) / 2e-5
+    actual = agent.policy_loss(M, agent.G, y_nat, agent.us)
+    np.testing.assert_allclose(actual, loss(0.25), rtol=1e-6)
     gradient = agent.grad(M, agent.G, y_nat, 99 * jnp.ones_like(agent.us))
     np.testing.assert_allclose(gradient, reference, rtol=1e-6)
 
@@ -87,6 +93,64 @@ def test_drc_nature_observation_retains_older_inputs():
     # At t=2 the +2 input still contributes 1 to z, cancelling the -1 input.
     agent.update_noise(7 * one)
     np.testing.assert_allclose(agent.y_nat[:, 0, 0], [7, 1])
+
+
+def test_drc_feedback_reconstructs_baseline_with_partial_observations():
+    A = jnp.array([[1.2, 0.1], [0., 0.6]])
+    B = jnp.array([[1.], [0.2]])
+    C = jnp.array([[1., -0.5]])
+    K = jnp.array([[0.7]])
+    agent = DRC(A, B, C=C, K=K, m=2, h=1)
+    x = baseline = jnp.array([1., -0.2])
+    # External inputs can differ from the learned action. Include measurement
+    # noise in both trajectories, including the baseline feedback.
+    for u, noise in [(1.5, .2), (-1., -.1), (.1, .05), (0., 0.)]:
+        y = C @ x + noise
+        y0 = C @ baseline + noise
+        action = jnp.array([u])
+        agent.update(y, action)
+        np.testing.assert_allclose(agent.y_nat[0, :, 0], y0, atol=1e-6)
+        x = A @ x + B @ action
+        baseline = A @ baseline - B @ K @ y0
+
+
+def test_drc_feedback_stabilizes_the_natural_response():
+    # Without feedback in the reconstruction, y_nat grew as 1.2**t and
+    # the state became nonfinite within 250 steps even with no disturbances.
+    one = jnp.eye(1)
+    agent = DRC(1.2 * one, one, K=0.7 * one, m=1, h=10, lr_scale=.03, RM=1)
+
+    def step(carry, _):
+        policy, x = carry
+        u = policy(x)
+        return (policy, 1.2 * x + u), (x[0, 0], policy.y_nat[0, 0, 0])
+
+    _, (states, natural) = jax.lax.scan(step, (agent, one), None, length=250)
+    np.testing.assert_allclose(natural[:32], 0.5 ** np.arange(32), rtol=1e-5)
+    assert np.isfinite(states).all()
+    assert np.max(np.abs(states[30:])) < 1e-6
+
+
+def test_drc_default_settings_on_sinusoidal_example():
+    # Seeds 47 and 164 expose oversized updates and a loose radius,
+    # respectively, in the LDS_DRC example.
+    A = jnp.array([[.8, .5], [0., .8]])
+    B = jnp.array([[0.], [.8]])
+    starts = jnp.array([[-.8254143, 1.8492788], [2.3667169, 1.378857]])
+
+    def step(carry, t):
+        agent, x = carry
+        u = agent(x)
+        x_next = A @ x + B @ u + .5 * jnp.sin(t)
+        return (agent, x_next), x @ x + u @ u
+
+    def mean_cost(x0):
+        _, losses = jax.lax.scan(step, (DRC(A, B), x0), jnp.arange(100))
+        return losses.mean()
+
+    costs = jax.vmap(mean_cost)(starts)
+    assert costs[0] < 1.0
+    assert costs[1] < 3.0
 
 
 def test_bpc_normalized_directions_and_delayed_gradient():

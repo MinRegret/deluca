@@ -45,15 +45,23 @@ class DRC(Agent):
         cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
         m: int = 10,
         h: int = 50,
-        lr_scale: Real = 0.03,
+        lr_scale: Real = 0.01,
         decay: bool = True,
-        RM: int = 1000,
+        RM: Real = 1.0,
         seed: int = 0
     ) -> None:
         """
-        Use m nature observations per action and h transitions per surrogate.
-        The optional feedback gain adds -K y to the learned response. RM
-        bounds the Frobenius norm of the stacked response matrices.
+        Learn an additive correction v to the baseline u = -K y + v.
+
+        Supply a gain K that stabilizes F = A - B K C. With K omitted, the
+        plant itself should be stable. The correction uses the last m outputs
+        of the baseline-only system, reconstructed from the observed outputs
+        and applied inputs. Only the counterfactual loss truncates the impulse
+        response to h transitions. See Simchowitz et al. (2020), Appendix G.2,
+        specialized to static output feedback.
+
+        RM bounds the stacked Frobenius norm. Tune it and lr_scale for the
+        system and cost scale. The historical settings were 1000 and 0.03.
         """
         if m < 1 or h < 1 or RM <= 0:
             raise ValueError("m, h and RM must be positive")
@@ -67,25 +75,26 @@ class DRC(Agent):
         initial = lr_scale * jax.random.normal(self.random.generate_key(), (m, d, p))
         self.M = initial * (RM / jnp.maximum(RM, jnp.linalg.norm(initial)))
 
-        # z is the exact contribution of all past controls to the state.
-        # Only the counterfactual loss truncates the impulse response.
+        # z = actual state minus the state under baseline feedback alone.
         self.z = jnp.zeros((n, 1))
         self.y_nat = jnp.zeros((m + h, p, 1))  # newest first
         self.us = jnp.zeros((h, d, 1))
-        closed_loop = A - B @ self.K @ self.C
+        self.closed_loop = A - B @ self.K @ self.C
 
         def markov(power, _):
-            return closed_loop @ power, self.C @ power
+            return self.closed_loop @ power, self.C @ power
 
-        _, self.G = jax.lax.scan(markov, jnp.asarray(B, dtype=closed_loop.dtype), None, h)
+        _, self.G = jax.lax.scan(
+            markov, jnp.asarray(B, dtype=self.closed_loop.dtype), None, h
+        )
 
         def loss(M, G, y_nat, gain):
             # Algorithm 1 of Improper Learning for Non-Stochastic Control.
             # Differentiate through the past h actions under *this* M.
             windows = jnp.arange(h + 1)[:, None] + jnp.arange(m)
             responses = jnp.einsum("mai,tmij->taj", M, y_nat[windows])
-            inputs = responses[1:] - gain @ y_nat[1 : h + 1]
-            y = y_nat[0] + jnp.sum(G @ inputs, axis=0)
+            # G[i] = C F^i B already incorporates feedback. Replay only v.
+            y = y_nat[0] + jnp.sum(G @ responses[1:], axis=0)
             return cost_fn(y, responses[0] - gain @ y)
 
         # Retain the historical four-argument call. Realized actions only
@@ -101,12 +110,14 @@ class DRC(Agent):
         return action
 
     def get_action(self, obs):
+        """Read the action after update_noise(obs). Call agent(obs) for a full round."""
         obs = jnp.asarray(obs)
         history = self.y_nat[: self.M.shape[0]]
         u = -self.K @ obs.reshape(-1, 1) + jnp.sum(self.M @ history, axis=0)
         return u.ravel() if obs.ndim == 1 else u
 
     def update(self, obs, u):
+        """Record a whole round when the applied input is given externally."""
         self.update_noise(obs)
         self.update_params(obs, u)
 
@@ -120,6 +131,8 @@ class DRC(Agent):
         M = self.M - lr * delta_M
         self.M = M * (self.RM / jnp.maximum(self.RM, jnp.linalg.norm(M)))
         u = jnp.asarray(u).reshape(-1, 1)
-        self.z = self.A @ self.z + self.B @ u
+        # Recover the actual additive input, even for externally supplied u.
+        v = u + self.K @ jnp.asarray(obs).reshape(-1, 1)
+        self.z = self.closed_loop @ self.z + self.B @ v
         self.us = jnp.roll(self.us, 1, axis=0).at[0].set(u)
         self.t += 1
