@@ -150,12 +150,8 @@ class Deep(Agent):
         dlog = dsoftmax / self.probs[self.action]
         grad = self.state.reshape(-1, 1) @ dlog.reshape(1, -1)
 
-        self.episode_rewards = jax.ops.index_update(
-            self.episode_rewards, self.current_episode_length, reward
-        )
-        self.episode_grads = jax.ops.index_update(
-            self.episode_grads, self.current_episode_length, grad
-        )
+        self.episode_rewards = self.episode_rewards.at[self.current_episode_length].set(reward)
+        self.episode_grads = self.episode_grads.at[self.current_episode_length].set(grad)
         self.current_episode_length += 1
 
     def update(self) -> None:
@@ -168,17 +164,11 @@ class Deep(Agent):
         Returns:
             None
         """
-        for i in range(self.current_episode_length):
-            # Loop through everything that happend in the episode and update
-            # towards the log policy gradient times **FUTURE** reward
-            self.W += self.lr * self.episode_grads[i] + jnp.sum(
-                jnp.array(
-                    [
-                        r * (self.gamma ** r)
-                        for r in self.episode_rewards[i : self.current_episode_length]
-                    ]
-                )
-            )
+        # The score at each step is weighted by its discounted future return.
+        future_return = 0.0
+        for i in reversed(range(self.current_episode_length)):
+            future_return = self.episode_rewards[i] + self.gamma * future_return
+            self.W += self.lr * future_return * self.episode_grads[i]
 
         # reset episode length
         self.current_episode_length = 0

@@ -127,9 +127,7 @@ class BPC(Agent):
         Returns:
             None
         """
-        noise = state - self.A @ self.state - self.B @ action
-        self.noise_history = jax.ops.index_update(self.noise_history, 0, noise)
-        self.noise_history = jnp.roll(self.noise_history, -1, axis=0)
+        self.noise_history = self._next_history(state)
 
         lr = self.lr_scale
         lr *= (1/ (self.t**(3/4)+1)) if self.decay else 1
@@ -137,25 +135,28 @@ class BPC(Agent):
         delta_M = self.grad(self.M, self.noise_history, cost)
         self.M -= lr * delta_M
 
-        self.eps = jax.ops.index_update(self.eps, 0, \
-                        generate_uniform((self.H, self.d_action, self.d_state)))
+        self.eps = jnp.asarray(self.eps).at[0].set(
+            generate_uniform((self.H, self.d_action, self.d_state))
+        )
         self.eps = np.roll(self.eps, -1, axis = 0)
 
         self.M += self.delta * self.eps[-1]
 
         # update state
-        self.state = state
+        self.state, self.action = state, action
 
         self.t += 1
 
+    def _next_history(self, state):
+        """Include the disturbance observed on arrival, without mutating the agent."""
+        noise = state - self.A @ self.state - self.B @ self.action
+        return jnp.roll(self.noise_history, -1, axis=0).at[-1].set(noise)
+
     def get_action(self, state: jnp.ndarray) -> jnp.ndarray:
-        """
-        Description: get action from state.
+        """Choose the current action without advancing the controller."""
+        return self._action_from_history(state, self._next_history(state))
 
-        Args:
-            state (jnp.ndarray):
-
-        Returns:
-            jnp.ndarray
-        """
-        return -self.K @ state + jnp.tensordot(self.M, self.noise_history, axes=([0, 2], [0, 1]))
+    def _action_from_history(self, state, history):
+        return -self.K @ state + jnp.tensordot(
+            self.M, history[-self.H :], axes=([0, 2], [0, 1])
+        )

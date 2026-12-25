@@ -2,9 +2,8 @@ name: deluca
 channels:
   - defaults
 dependencies:
-  - python==3.8
-  - numpy
-  - scipy
-  - jax
-  - jaxlib
-  - gym
+  - python=3.12
+  - pip
+  - pip:
+      - -r requirements-test.txt
+      - -e .

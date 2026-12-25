@@ -118,14 +118,10 @@ class Acrobot(Env):
         # self.s_continuous = ns_continuous[-1] # We only care about the state
         # at the ''final timestep'', self.dt
 
-        new_state = jax.ops.index_update(new_state, 0, wrap(new_state[0], -pi, pi))
-        new_state = jax.ops.index_update(new_state, 1, wrap(new_state[1], -pi, pi))
-        new_state = jax.ops.index_update(
-            new_state, 2, bound(new_state[2], -self.MAX_VEL_1, self.MAX_VEL_1)
-        )
-        new_state = jax.ops.index_update(
-            new_state, 3, bound(new_state[3], -self.MAX_VEL_2, self.MAX_VEL_2)
-        )
+        new_state = new_state.at[0].set(wrap(new_state[0], -pi, pi))
+        new_state = new_state.at[1].set(wrap(new_state[1], -pi, pi))
+        new_state = new_state.at[2].set(bound(new_state[2], -self.MAX_VEL_1, self.MAX_VEL_1))
+        new_state = new_state.at[3].set(bound(new_state[3], -self.MAX_VEL_2, self.MAX_VEL_2))
 
         return new_state
 
@@ -276,11 +272,11 @@ def rk4(derivs, y0, t, *args, **kwargs):
     try:
         Ny = len(y0)
     except TypeError:
-        yout = jnp.zeros((len(t),), np.float_)
+        yout = jnp.zeros((len(t),), dtype=float)
     else:
-        yout = jnp.zeros((len(t), Ny), np.float_)
+        yout = jnp.zeros((len(t), Ny), dtype=float)
 
-    yout = jax.ops.index_update(yout, 0, y0)
+    yout = yout.at[0].set(y0)
 
     for i in np.arange(len(t) - 1):
 
@@ -293,7 +289,7 @@ def rk4(derivs, y0, t, *args, **kwargs):
         k2 = jnp.asarray(derivs(y0 + dt2 * k1, thist + dt2, *args, **kwargs))
         k3 = jnp.asarray(derivs(y0 + dt2 * k2, thist + dt2, *args, **kwargs))
         k4 = jnp.asarray(derivs(y0 + dt * k3, thist + dt, *args, **kwargs))
-        yout = jax.ops.index_update(yout, i + 1, y0 + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4))
+        yout = yout.at[i + 1].set(y0 + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4))
 
     return yout
 

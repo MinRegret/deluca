@@ -85,7 +85,7 @@ class GPC(Agent):
         self.lr_scale, self.decay = lr_scale, decay
 
         # Model Parameters
-        # initial linear policy / perturbation contributions / bias
+        # initial linear policy and perturbation contributions
         # TODO: need to address problem of LQR with jax.lax.scan
         self.K = K if K is not None else LQR(self.A, self.B, Q, R).K
 
@@ -116,11 +116,11 @@ class GPC(Agent):
                 """Evolve function"""
                 return self.A @ state + self.B @ action(state, h) + w[h + H], None
 
-            final_state, _ = jax.lax.scan(evolve, np.zeros((d_state, 1)), np.arange(H - 1))
-            return cost_fn(final_state, action(final_state, HH - 1))
+            final_state, _ = jax.lax.scan(evolve, np.zeros((d_state, 1)), np.arange(HH))
+            return cost_fn(final_state, action(final_state, HH))
 
         self.policy_loss = policy_loss
-        self.grad = jit(grad(policy_loss, (0, 1)))
+        self.grad = jit(grad(policy_loss))
 
     def __call__(self, state: jnp.ndarray) -> jnp.ndarray:
         """
@@ -147,30 +147,29 @@ class GPC(Agent):
         Returns:
             None
         """
-        noise = state - self.A @ self.state - self.B @ u
-        self.noise_history = jax.ops.index_update(self.noise_history, 0, noise)
-        self.noise_history = jnp.roll(self.noise_history, -1, axis=0)
+        self.noise_history = self._next_history(state)
 
-        delta_M, delta_bias = self.grad(self.M, self.noise_history)
+        delta_M = self.grad(self.M, self.noise_history)
 
         lr = self.lr_scale
         lr *= (1/ (self.t+1)) if self.decay else 1
         self.M -= lr * delta_M
-        self.bias -= lr * delta_bias
 
         # update state
-        self.state = state
+        self.state, self.action = state, u
 
         self.t += 1
 
+    def _next_history(self, state):
+        """Include the disturbance observed on arrival, without mutating the agent."""
+        noise = state - self.A @ self.state - self.B @ self.action
+        return jnp.roll(self.noise_history, -1, axis=0).at[-1].set(noise)
+
     def get_action(self, state: jnp.ndarray) -> jnp.ndarray:
-        """
-        Description: get action from state.
+        """Choose the current action without advancing the controller."""
+        return self._action_from_history(state, self._next_history(state))
 
-        Args:
-            state (jnp.ndarray):
-
-        Returns:
-            jnp.ndarray
-        """
-        return -self.K @ state + jnp.tensordot(self.M, self.last_h_noises(), axes=([0, 2], [0, 1]))
+    def _action_from_history(self, state, history):
+        return -self.K @ state + jnp.tensordot(
+            self.M, history[-self.H :], axes=([0, 2], [0, 1])
+        )

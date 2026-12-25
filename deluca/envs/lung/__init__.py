@@ -22,7 +22,7 @@ DEFAULT_KEYPOINTS = [1e-8, 1.0, 1.5, 3.0]
 
 
 class BreathWaveform(JaxObject):
-    """Waveform generator with shape /‾\_"""
+    r"""Waveform generator with shape /‾\_"""
 
     def __init__(self, range=None, keypoints=None):
         self.lo, self.hi = range or DEFAULT_PRESSURE_RANGE

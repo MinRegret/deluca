@@ -23,6 +23,7 @@ from jax import jit
 
 from deluca.agents._lqr import LQR
 from deluca.agents.core import Agent
+from deluca.agents._gpc import GPC
 
 def quad_loss(x: jnp.ndarray, u: jnp.ndarray) -> Real:
     """
@@ -68,6 +69,7 @@ class Adaptive(Agent):
         cost_fn = cost_fn or quad_loss
 
         self.base_controller = base_controller
+        self.cost_fn = cost_fn
 
         # Start From Uniform Distribution
         self.T = T
@@ -84,13 +86,13 @@ class Adaptive(Agent):
         self.x, self.u = jnp.zeros((self.n, 1)), jnp.zeros((self.m, 1))
 
         # Alive set
-        self.alive = jnp.zeros((T,))
+        self.alive = jnp.zeros((T,)).at[0].set(1)
 
         # Precompute time of death at initialization
         self.tod = np.arange(T)
         for i in range(1, T):
           self.tod[i] = i + lifetime(i, life_lower_bound)
-        self.tod[0] = life_lower_bound # lifetime not defined for 0
+        self.tod[0] = max(life_lower_bound, expert_density)  # Keep the first expert until its successor.
 
         # Maintain Dictionary of Active Learners
         self.learners = {}
@@ -99,6 +101,18 @@ class Adaptive(Agent):
         self.w = jnp.zeros((HH, self.n, 1))
 
         def policy_loss(controller, A, B, x, w):
+            if isinstance(controller, GPC):
+                # Use simulated disturbances after the first observed transition.
+                def advance(carry, disturbance):
+                    state, history = carry
+                    action = controller._action_from_history(state, history)
+                    state = A @ state + B @ action + disturbance
+                    history = jnp.roll(history, -1, axis=0).at[-1].set(disturbance)
+                    return (state, history), None
+
+                initial = (x, controller._next_history(x))
+                (state, history), _ = jax.lax.scan(advance, initial, w)
+                return cost_fn(state, controller._action_from_history(state, history))
 
             def evolve(x, h):
                 """Evolve function"""
@@ -113,10 +127,11 @@ class Adaptive(Agent):
       def __call__(self, x, A, B):
 
         play_i = np.argmax(self.weights)
+        previous_u = self.u
         self.u = self.learners[play_i].get_action(x)
 
         # Update alive models
-        for i in jnp.nonzero(self.alive)[0]:
+        for i in np.flatnonzero(self.alive):
             loss_i = self.policy_loss(self.learners[i],A, B, x, self.w)
             self.weights[i] *= np.exp(-self.eta * loss_i)
             self.weights[i] = min(max(self.weights[i], self.eps), self.inf)
@@ -125,18 +140,22 @@ class Adaptive(Agent):
         self.t += 1
 
         # One is born every expert_density steps
-        if(self.t%self.expert_density==0):
-            self.alive = jax.ops.index_update(self.alive, self.t, 1)
+        if self.t < self.T and self.t % self.expert_density == 0:
+            self.alive = self.alive.at[self.t].set(1)
             self.weights[self.t] = self.eps
             self.learners[self.t] = self.base_controller(A, B, cost_fn=self.cost_fn)
-            self.learners[self.t].x = x
+            if isinstance(self.learners[self.t], GPC):
+                self.learners[self.t].state = x
+                self.learners[self.t].action = self.u
+            else:
+                self.learners[self.t].x = x
 
         # At most one dies
         kill_list = jnp.where(self.tod == self.t)
         if len(kill_list[0]):
             kill = int(kill_list[0][0])
             if(self.alive[kill]):
-                self.alive = jax.ops.index_update(self.alive, kill, 0)
+                self.alive = self.alive.at[kill].set(0)
                 del self.learners[kill]
                 self.weights[kill] = 0
 
@@ -146,7 +165,7 @@ class Adaptive(Agent):
             self.weights /= max_w
 
         # Get new noise (will be located at w[-1])
-        self.w = jax.ops.index_update(self.w, 0, x - self.A @ self.x + self.B @ self.u)
+        self.w = self.w.at[0].set(x - self.A @ self.x - self.B @ previous_u)
         self.w = jnp.roll(self.w, -1, axis = 0)
 
         # Update System
