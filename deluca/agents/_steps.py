@@ -1,4 +1,4 @@
-"""Scalar step sizes for the GPC and DRC policy updates."""
+"""Shared scalar step sizes for online gradient updates."""
 
 import jax.numpy as jnp
 

@@ -21,5 +21,10 @@ from deluca.agents._zero import Zero
 from deluca.agents._drc import DRC
 from deluca.agents._adaptive import Adaptive
 from deluca.agents._deep import Deep
+from deluca.agents._spectral_filtering import SpectralFiltering
+from deluca.agents._spectral_control import DSC, OSC
 
-__all__ = ["LQR", "PID", "BPC", "GPC", "ILQR", "Hinf", "Zero", "DRC", "Adaptive", "Deep"]
+__all__ = [
+    "LQR", "PID", "BPC", "GPC", "ILQR", "Hinf", "Zero", "DRC", "Adaptive", "Deep",
+    "SpectralFiltering", "OSC", "DSC",
+]

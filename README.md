@@ -2,13 +2,25 @@
 
 [DeLuca](https://www.minregret.com/deluca/) is a JAX library for differentiable simulation and control. How well can a controller learn as it acts? Regret measures the gap between its performance and that of the best controller in a chosen class in hindsight. We can also give the learner the opposite task and ask it to find disturbances that expose a controller’s weaknesses.
 
-**Research archive.** We no longer maintain this library. We keep the code and examples public so readers can revisit the experiments and reproduce earlier work. The [original source tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) preserves the last research version.
+**Research archive.** This repository is open for selected updates to the code and examples. The [original source tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) preserves the earlier research version.
 
 ## Using the archive
 
 See the [Python 3.12 setup and test instructions](CONTRIBUTING.md) and the [example notebooks](examples/). The [validation notes](VALIDATION.md) map the controllers to the papers and control book, describe the numerical checks, and explain differences from the published algorithms. The corrected code can give different results from the original experiments.
 
-GPC and DRC use **AdaGrad-Norm** by default. Pass `decay=True` to reproduce the previous inverse-time steps or `decay=False` for a constant step. See the [step-size experiments](VALIDATION.md#step-sizes-for-gpc-and-drc) and [how DRC implements Chapter 15’s Gradient Response Controller](VALIDATION.md#chapter-15-and-grc).
+GPC, DRC and the spectral methods use **AdaGrad-Norm** by default. Pass `decay=True` for inverse-time steps or `decay=False` for a constant step. See the [step-size experiments](VALIDATION.md#step-sizes-for-gpc-and-drc) and [how DRC implements Chapter 15’s Gradient Response Controller](VALIDATION.md#chapter-15-and-grc).
+
+## Spectral prediction and control
+
+How much history can a few fixed filters capture? The [spectral methods notebook](examples/agents/spectral_methods.ipynb) plots the filters and compares the controllers on identical disturbances. These three agents are available from `deluca.agents`.
+
+| Task | Agent | What it filters |
+| --- | --- | --- |
+| Predict the next output given an input | `SpectralFiltering(input_dim, output_dim)` | Past inputs, with direct terms for the current and previous inputs and the previous output |
+| Control from the full state | `OSC(A, B)` | Disturbances recovered from consecutive states and the applied input |
+| Control from partial observations | `DSC(A, B, C)` | Natural observations, then the sequence of lifted observations |
+
+Call `predictor.predict(x)` to read a prediction and `predictor.update(x, y)` once the target arrives. For control, `u = controller(observation)` chooses the action and learns in one call. Both spectral controllers assume stable dynamics or a stabilizing gain `K` for baseline feedback. See the [algorithms, assumptions and comparisons with GPC, DRC and LQR](VALIDATION.md#spectral-prediction-and-control).
 
 ## Two experiments in online learning
 

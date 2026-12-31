@@ -14,6 +14,7 @@ The reference text is Hazan and Singh, [Introduction to Online Control, version 
 | GPC | Chapter 7 and [Agarwal et al., Algorithm 1](https://arxiv.org/abs/1902.08721). Compare the surrogate to an explicit replay, including unequal memory lengths, nonidentity weights and the last available disturbance. The buffer is oldest first. The optional radius bounds the stacked Frobenius norm. |
 | BPC | [Gradu, Hallman and Hazan, Algorithm 2](https://arxiv.org/abs/2008.05523). Check unit directions, dimension divided by exploration radius, the delay queue and projection. The two calling conventions receive previous-round or same-round feedback respectively. |
 | Disturbance response | [Chapters 14–15](#chapter-15-and-grc) and [Simchowitz, Singh and Hazan](https://proceedings.mlr.press/v125/simchowitz20a.html). Reconstruct the output under baseline feedback alone. Compare the gradient against a direct rollout that recomputes the hypothetical past actions. |
+| Spectral filtering, OSC and DSC | [Spectral prediction and control](#spectral-prediction-and-control). Check the two Hankel kernels, the convolution lags, counterfactual gradients and projected updates. |
 | Adaptive control | [Gradu et al.](https://proceedings.mlr.press/v211/gradu23a.html). Check expert lifetimes and disturbance reconstruction when dynamics switch. DeLuca selects the highest-weight live expert deterministically. The paper's randomized MARC guarantee does not carry over. |
 | iLQR | [Li and Todorov](https://www.scitepress.org/papers/2004/11439/11439.pdf) and [Tassa et al.](https://roboti.us/lab/papers/TassaIROS12.pdf). Check backward gains, cross derivatives, singular action curvature and a fixed initial state throughout the line search. The nominal actions replay open loop. |
 | PID and stochastic policies | Check the discrete integral and difference, category indexing, stable softmax and discounted returns. |
@@ -102,6 +103,80 @@ The table gives the median of the 32 **per-system** cost ratios on fresh seeds 3
 | GPC / LQR | Correlated | 0.811 | All nonfinite | 0.798 | 0.798 |
 
 The new defaults stayed finite in all runs. The script checks that scaling the noise by ten scales each default controller’s mean cost by 100 within 0.1%. These experiments do not establish stability for other systems. Check the baseline gain, step multiplier and projection radius for your application.
+
+## Spectral prediction and control
+
+The [notebook](examples/agents/spectral_methods.ipynb) shows the filters, predictions and paired control costs. Reproduce the experiment from the checkout root.
+
+```sh
+python scripts/check_spectral.py
+python scripts/check_spectral.py --holdout
+```
+
+### What is filtered?
+
+The [filter banks](deluca/agents/_spectral.py) use the leading eigenvectors of two different Hankel matrices. Each eigenvector is multiplied by the fourth root of its eigenvalue. With one-based indices and $s=i+j$, prediction uses $2/(s^3-s)$ and control uses $(1-\gamma)^{s-1}/(s-1)$. We compute the eigendecomposition in double precision and use dense convolutions, with the newest entry first and zeros for missing history.
+
+- [SpectralFiltering](deluca/agents/_spectral_filtering.py) follows [Hazan, Singh and Zhang, Algorithm 1](https://arxiv.org/pdf/1711.00946#page=5). The feature vector contains `h` filtered sums of $x_{t-1},\ldots,x_{t-m}$, then $x_{t-1},x_t,y_{t-1}$. The update uses the gradient $2(\hat y_t-y_t)f_t^\top$ of the squared loss in line 7. Line 8 prints the opposite sign. Both `predict(x)` and `update(x, y)` return the prediction before learning. Only `update` advances the history. Use `m=T` for the horizon-sized bank.
+- [Online Spectral Control (OSC)](https://arxiv.org/abs/2504.03952), Algorithm 1, filters $w_{t-1},\ldots,w_{t-m}$, where $w_{t-1}=x_t-Ax_{t-1}-Bu_{t-1}$. As in GPC, a nonzero initial state counts as $w_{-1}$.
+- [Double Spectral Control (DSC)](https://arxiv.org/abs/2505.20943), Algorithm 1, uses the observation under baseline feedback alone. Following Appendix A and equation (21), the first bank includes lags 0 through `m`, and the second uses lags 1 through `learning_m` of the lifted sequence. Each stage also passes its current input through directly. Here `h` and `learning_h` count the actual filters, so the policy learns `(h + 1) * (learning_h + 1)` matrix blocks.
+
+### Timing and gradients
+
+[Both controllers](deluca/agents/_spectral_control.py) take a known plant and use $u_t=-Ky_t+Mf_t$ with features $f_t$ independent of the learned weights. OSC uses $C=I$. The papers use $K=0$. Supply a stabilizing gain if the open-loop system is unstable. The margin `gamma` shapes the filters and does not stabilize a plant.
+
+Let $F=A-BKC$ and start at $z_0=0$. Compute $y_t^K=y_t-Cz_t$ **before** choosing $u_t$, then advance $z_{t+1}=Fz_t+B(u_t+Ky_t)$. If an actuator changes the proposed action, call `get_action(y)` and then `update(y, applied_u)` instead of `controller(y)`. A per-round `cost_fn` can be supplied to `update` after acting. It takes column vectors and returns a scalar.
+
+Each round differentiates the cost of using today's weights for all earlier corrections as well as the current one. The hypothetical observation is
+
+$$
+y_t(M)=y_t^K+C\sum_{i=0}^{t-1} F^{t-1-i} B M f_i .
+$$
+
+With `replay=None`, the default, a running tensor of state derivatives accumulates this linear map exactly in space independent of elapsed time. Setting `replay=r` keeps just the last $r$ corrections. The baseline-only observation remains exact in both cases.
+
+The three agents start at zero and use AdaGrad-Norm with Frobenius projection. Default multipliers are 0.1 for prediction, 0.03 for OSC and 0.01 for DSC. Radii are 10, 1 and 1 respectively. Use `decay=False` for constant-step projected gradient descent. These practical choices and the use of dense convolutions limit what can be inferred about the papers' regret and runtime bounds.
+
+The [prediction tests](tests/agents/test_spectral_filtering.py) compare predictions and updates with explicit sums. The [control tests](tests/agents/test_spectral_control.py) compare gradients with finite differences through an independent plant simulation, including noisy partial observations, external actions, baseline feedback and both replay modes. They also check JAX scans, projection and tenfold disturbance scaling.
+
+### Paired experiments
+
+The [script](scripts/check_spectral.py) uses seeds 0–15 by default. These tables use `--holdout`, seeds 16–31, and all 1,000 rounds, including startup. For each ratio, first divide cumulative losses **within each seed** and then take the median. A ratio below one favors the numerator.
+
+**Prediction.** Two modes with decay factors 0.98 and 0.5 receive the same independent standard Gaussian input at each step. Their difference is the target, so the current input cancels. The direct-only learner has the same optimizer and three direct terms with the filter bank set to zero.
+
+| Predictor | Median per-sequence MSE |
+| --- | ---: |
+| Zero | 20.748 |
+| Repeat the previous output | 0.3021 |
+| Direct terms only | 0.1420 |
+| SpectralFiltering, 6 filters over 32 lags | 0.0919 |
+
+The spectral predictor beat the direct-only learner on all 16 sequences. The median paired MSE ratio was 0.646.
+
+**Control.** Each six-state plant has random orthogonal eigenvectors, eigenvalues evenly spaced from 0.2 to 0.9, and two inputs with independent Gaussian coefficients of variance $1/6$. Start at zero and charge $\|y_t\|^2+\|u_t\|^2$ before the next disturbance. Each controller runs its own trajectory with the same white noise or stationary AR(1) noise of correlation 0.9 and unit marginal variance.
+
+All learned corrections start at zero, including DRC, and have radius one. OSC and GPC use 24 disturbances and step multiplier 0.03. DSC and DRC use 25 observation lags including the current one and multiplier 0.01. Both DSC stages use three filters with memory 12. The spectral controllers use $\gamma=0.1$ and exact replay. GPC and DRC use 96 replay steps to reduce truncation effects on these plants ($0.9^{96}<0.00005$). GPC restarts its simulated state at zero, while DRC truncates the response to corrections.
+
+| Full state, cost relative to LQR | Learned scalars | White | Correlated |
+| --- | ---: | ---: | ---: |
+| Zero action | 0 | 1.2224 | 1.7806 |
+| LQR | 0 | 1.0000 | 1.0000 |
+| GPC with zero gain | 288 | 1.1448 | 1.3394 |
+| OSC with zero gain | 48 | 1.1027 | 1.2519 |
+| GPC + LQR | 288 | 1.0019 | 0.9700 |
+| OSC + LQR | 48 | 1.0014 | 0.9535 |
+| DRC | 300 | 1.1475 | 1.2948 |
+| DSC | 192 | 1.1472 | 1.3178 |
+
+With zero baseline, OSC beat GPC on all 16 plants under both noise models. Neither beat LQR. Adding OSC to LQR helped on all 16 correlated runs and none of the white-noise runs. LQR here uses a fixed state gain computed without a model of the noise correlations.
+
+| First three coordinates observed and scored, cost relative to zero action | Learned scalars | White | Correlated |
+| --- | ---: | ---: | ---: |
+| DRC | 150 | 0.9172 | 0.6637 |
+| DSC | 96 | 0.9155 | 0.6704 |
+
+The [notebook](examples/agents/spectral_methods.ipynb) also compares DSC directly with DRC. Median paired DSC/DRC ratios were 0.996 and 0.982 under partial observation and 1.009 and 1.020 under full observation. Small differences change direction across settings. These coefficient counts exclude the fixed gain, filters and replay state. The experiment measures cost on one family of stable systems and gives no general ranking.
 
 ## Two experiments in online learning
 

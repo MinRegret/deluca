@@ -1,6 +1,6 @@
 # Working with the archive
 
-This repository is read-only. To extend DeLuca, fork the repository and work in your own copy.
+The research archive is open for selected updates on `dev`. To extend DeLuca, fork the repository and work in your own copy.
 
 ## Run the checks
 
@@ -15,7 +15,7 @@ python -m pytest -q
 python scripts/check_notebooks.py
 ```
 
-The runner checks all 21 notebooks in separate processes. The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
+The runner checks all 22 notebooks in separate processes. Run `python scripts/check_spectral.py --holdout` to reproduce the [spectral prediction and control tables](VALIDATION.md#spectral-prediction-and-control). The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
 
 ## Historical material
 
