@@ -14,6 +14,7 @@ The reference text is Hazan and Singh, [Introduction to Online Control, version 
 
 | Method | Reference and numerical check |
 | --- | --- |
+| Online prediction | [Chapters 9–10 and sequence preconditioning](#predicting-a-sequence). Check causal forecasts, the VAW update, Kalman estimation and the error identity under preconditioning. |
 | LQR and H∞ | Chapters 5–6. Check the discrete Riccati solution, sign of feedback, stability, saddle-point equations and strict feasibility of the finite-horizon disturbance maximization. H∞ uses zero terminal cost. |
 | GPC | Chapter 7 and [Agarwal et al., Algorithm 1](https://arxiv.org/abs/1902.08721). Compare the surrogate to an explicit replay, including unequal memory lengths, nonidentity weights and the last available disturbance. The buffer is oldest first. The optional radius bounds the stacked Frobenius norm. |
 | BPC | [Gradu, Hallman and Hazan, Algorithm 2](https://arxiv.org/abs/2008.05523). Check unit directions, dimension divided by exploration radius, the delay queue and projection. The two calling conventions receive previous-round or same-round feedback respectively. |
@@ -49,7 +50,7 @@ $$
 
 ### Paired prediction results
 
-Each entry is the median of eight one-step mean squared errors on held-out seeds 8–15. Each run includes all 800 rounds, starting with a fresh predictor. The notebook uses seeds 0–7. The first two plants have eigenvalues $(0.98,0.88,0.7,0.45)$ and $(0.98,-0.88,0.7,-0.45)$. The third has eigenvalues $\pm 0.95i$. The fourth has 100 real modes from 0.5 to 0.999, with logarithmically spaced gaps from one.
+Each entry is the median of eight one-step mean squared errors on held-out seeds 8–15. Each run includes all 800 rounds, starting with a fresh predictor. The script uses seeds 0–7 by default. The notebook uses seeds 8–15 for the four systems and illustrates the time series with seed 8. The time-series row below uses all eight held-out seeds. The first two plants have eigenvalues $(0.98,0.88,0.7,0.45)$ and $(0.98,-0.88,0.7,-0.45)$. The third has eigenvalues $\pm 0.95i$. The fourth has 100 real modes from 0.5 to 0.999, with logarithmically spaced gaps from one.
 
 We normalize the first 1,000 impulse coefficients to unit Euclidean norm and draw independent standard Gaussian inputs. In noisy runs we add independent Gaussian noise with standard deviation $0.03/\sqrt{n}$ per state coordinate and 0.1 at the sensor. The last row uses two sinusoids plus noise, with $x_t=y_{t-1}$ and $x_0=0$. We omit the known-model predictor there.
 
