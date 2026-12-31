@@ -24,11 +24,7 @@ from typing import List
 from typing import Tuple
 from typing import Union
 
-import multiprocess.context as ctx
 import numpy as np
-import pathos
-
-ctx._force_start_method("spawn")
 
 
 def runner(args: Tuple[Callable, Dict[Any, Any]]) -> Any:
@@ -167,15 +163,32 @@ class experiment:
             yield (self._func, {key: val for key, val in zip(argnames, flattened)})
 
     def run(self, processes=1, chunksize=1, tqdm=None):
-        """Execute the experiment"""
+        """Run in order, using the optional parallel extra for multiple workers."""
         self._validate()
 
-        single = lambda: map(runner, self._generate_arglists())  # noqa: E731
-        num_tasks = np.prod([len(spec[1]) for spec in self._spec])
+        def collect(results):
+            if tqdm is not None:
+                total = np.prod([len(args) for _, args in self._spec])
+                results = tqdm(results, total=total)
+            return list(results)
 
-        # TODO: Figure out why parallel hangs in pytest
-        parallel = lambda: pathos.pools.ProcessPool(nodes=processes).imap(  # noqa: E731
-            runner, self._generate_arglists(), chunksize=chunksize
-        )
-        process = single if processes == 1 else parallel
-        return list(process() if tqdm is None else tqdm(process(), total=num_tasks))
+        tasks = self._generate_arglists()
+        if processes == 1:
+            return collect(map(runner, tasks))
+
+        try:
+            import pathos
+        except ModuleNotFoundError as exc:
+            if exc.name not in ("pathos", "multiprocess"):
+                raise
+            raise ImportError(
+                "Parallel experiments require pathos. From the DeLuca checkout, "
+                "run python -m pip install -e '.[parallel]'"
+            ) from exc
+
+        # Pathos caches pools by ID. Only close the workers created for this run.
+        pool = pathos.pools.ProcessPool(nodes=processes, id=object())
+        try:
+            return collect(pool.imap(runner, tasks, chunksize=chunksize))
+        finally:
+            pool.clear()

@@ -76,18 +76,24 @@ def rollout(
     env, U_old, k=None, K=None, X_old=None, alpha=1.0, render=False, initial_state=None
 ):
     X, U = [None] * (env.H + 1), [None] * env.H
-    X[0], cost = env.reset(), 0.0
+    cost = 0.0
     # A randomized reset must not change the objective during line search.
-    if initial_state is not None:
-        X[0] = env.state = initial_state
+    if initial_state is None:
+        X[0] = np.copy(env.reset())
+    else:
+        X[0] = np.copy(initial_state)
+        env.reset()
+        env.state = X[0].copy()
     stage_cost = getattr(env, "c", None)
     for h in range(env.H):
-        U[h] = U_old[h]
-        if k is not None:
-            U[h] = U[h] + alpha * k[h] + K[h] @ (X[h] - X_old[h])
+        if k is None:
+            U[h] = np.copy(U_old[h])
+        else:
+            U[h] = U_old[h] + alpha * k[h] + K[h] @ (X[h] - X_old[h])
         # Differentiate and evaluate the same c(x_t, u_t). The simulator
         # may report a reward or a post-transition metric instead.
-        X[h + 1], reported, *_ = env.step(U[h])
+        next_state, reported, *_ = env.step(U[h])
+        X[h + 1] = np.copy(next_state)
         cost += stage_cost(X[h], U[h]) if stage_cost is not None else reported
         if render:
             env.render()
@@ -135,6 +141,6 @@ class ILQR(Agent):
             raise RuntimeError("Train ILQR before requesting actions")
         if isinstance(self.t, Integral) and self.t >= len(self.U):
             raise IndexError("ILQR horizon exhausted. Call reset() to replay.")
-        action = self.U[self.t]
+        action = self.U[self.t].copy()
         self.t += 1
         return action

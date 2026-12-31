@@ -5,7 +5,7 @@ import pickle
 import numpy as np
 import pytest
 
-from deluca.predictors import OnlineRegression, Preconditioned, SpectralFiltering
+from deluca.predictors import KalmanFilter, OnlineRegression, Preconditioned, SpectralFiltering
 
 
 @pytest.mark.parametrize("degree", [0, 2, 3, 5])
@@ -48,3 +48,20 @@ def test_validation_and_history_ownership():
         wrapped.update([1], [2, 3])
     assert wrapped.t == model.t == 1
     np.testing.assert_array_equal(wrapped.history[0], [4.])
+
+
+@pytest.mark.parametrize("degree", [0, 1])
+def test_kalman_identity_only(degree):
+    params = ([[.9]], [[1.]], [[1.]], [[.01]], [[.2]])
+    reference = KalmanFilter(*params)
+    model = Preconditioned(KalmanFilter(*params), degree)
+    for t in range(12):
+        x, y = [t / 3], [(-1.)**t]
+        np.testing.assert_array_equal(model.predict(x), reference.predict(x))
+        np.testing.assert_array_equal(model.update(x, y), reference.update(x, y))
+
+    for inner in (model.predictor, model):
+        for d in (2, 5):
+            with pytest.raises(ValueError, match="KalmanFilter models the original"):
+                Preconditioned(inner, d)
+    assert model.t == 12

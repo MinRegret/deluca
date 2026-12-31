@@ -13,7 +13,7 @@ python scripts/check_notebooks.py --tutorials
 
 ## Run the full checks
 
-From the repository root, use Python 3.12 in a fresh virtual environment. The [test requirements](requirements-test.txt) include the optional Gym dependency so the full suite can exercise all environments.
+From the repository root, use Python 3.12 in a fresh virtual environment. The [test requirements](requirements-test.txt) include Gym for the classic environments and Pathos for parallel experiments. The base installation supports single-process experiments. To add parallel workers only, run `python -m pip install -e '.[parallel]'`.
 
 ```sh
 python3.12 -m venv .venv

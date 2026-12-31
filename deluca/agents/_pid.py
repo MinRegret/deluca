@@ -77,6 +77,6 @@ class PID(Agent):
         self.D = np.where(
             self.RC > 0, self.D + decay * (state - self.P - self.D), (state - self.P) / self.dt
         )
-        self.P = state
+        self.P = np.copy(state)
 
         return self.K_P * self.P + self.K_I * self.I + self.K_D * self.D

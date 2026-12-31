@@ -104,6 +104,8 @@ class Adaptive(Agent):
     def __call__(self, x, A, B):
         if self.t >= self.T:
             raise IndexError("Adaptive horizon exhausted")
+        # Share one snapshot of this transition across all the experts.
+        A, B = np.copy(A), np.copy(B)
         x = np.asarray(x)
         column = x.reshape(-1, 1).copy()
         disturbance = column - self.A @ self.x - self.B @ self.u
@@ -141,4 +143,4 @@ class Adaptive(Agent):
         # The leading expert may just have expired.
         self.weights /= min(1, np.max(self.weights))
         self.x, self.A, self.B = column, A, B
-        return self.u.ravel() if x.ndim == 1 else self.u
+        return self.u.flatten() if x.ndim == 1 else self.u.copy()

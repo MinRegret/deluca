@@ -4,6 +4,7 @@ from numbers import Integral
 
 import numpy as np
 
+from ._kalman import KalmanFilter
 from ._linear import _push
 from ._validation import _vector
 
@@ -15,7 +16,10 @@ class Preconditioned:
     the monic Chebyshev polynomial of degree d on [-1, 1]. We subtract
     the known history term from the inner prediction. Thus the original
     and transformed prediction errors agree on every round. Missing
-    targets are zero and degree zero leaves the targets unchanged.
+    targets are zero. Degrees zero and one leave the targets unchanged.
+
+    A Kalman filter models the original observations, so only the two
+    identity transformations are valid for that predictor.
 
     The supplied predictor is updated in place. Keep this wrapper across
     batches to retain the history of original, untransformed observations.
@@ -24,6 +28,14 @@ class Preconditioned:
     def __init__(self, predictor, degree=5):
         if not isinstance(degree, Integral) or isinstance(degree, bool) or degree < 0:
             raise ValueError("degree must be a nonnegative integer")
+        inner = predictor
+        while isinstance(inner, Preconditioned):
+            inner = inner.predictor
+        if degree >= 2 and isinstance(inner, KalmanFilter):
+            raise ValueError(
+                "KalmanFilter models the original observations. Use it directly "
+                "or precondition OnlineRegression or SpectralFiltering instead."
+            )
         self.predictor, self.degree = predictor, degree
         self.input_dim, self.output_dim = predictor.input_dim, predictor.output_dim
         basis = np.polynomial.Chebyshev.basis(degree)

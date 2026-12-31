@@ -55,4 +55,4 @@ class Zero(Agent):
         Returns:
             action (np.ndarray): action to take
         """
-        return self.action
+        return self.action.copy()

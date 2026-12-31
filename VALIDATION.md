@@ -88,6 +88,16 @@ We normalize the first 1,000 impulse coefficients to unit Euclidean norm and dra
 
 The [predictor tests](tests/predictors/) check VAW against a direct solve, exact degree-zero equivalence, the round-by-round error identity and uninterrupted learning across a save and restore. They also cover a scalar Kalman calculation by hand and bounded estimation error on an observed unstable system. The [notebook tests](tests/tutorials/test_prediction_numpy.py) compare every forecast to the streaming implementation and check that changing a target cannot affect the prediction made before it arrives.
 
+### Which predictors can be preconditioned?
+
+Regression and spectral filtering learn from the new targets. A Kalman filter assumes the observation equation and noise covariance supplied at construction. Feeding it a linear combination of present and past observations changes that equation and generally introduces temporal noise correlations. Keep the Kalman reference on the original sequence. [Tests](tests/predictors/test_preconditioned.py) check that degrees zero and one act as the identity and higher degrees raise an error with `KalmanFilter`.
+
+## NumPy arrays across rounds
+
+The [array reuse tests](tests/agents/test_array_reuse.py) compare fresh inputs with buffers that are overwritten in place. They cover PID differences, BPC transitions, changes to the dynamics used by Adaptive and its experts, and the state used by Deep when the reward arrives. They also check that editing returned actions cannot alter past decisions or later replay.
+
+For example, an integrator that adds one to the same state buffer three times must record $(0,1,2,3)$. With stage cost $x_t^2$, iLQR must charge $0+1+4=5$. Retaining references to the buffer made all four saved states equal to three by the end of the rollout and charged $1+4+9=14$.
+
 ## Scientific reproducibility
 
 ### Correction to the paper

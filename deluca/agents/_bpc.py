@@ -108,8 +108,8 @@ class BPC(Agent):
 
     def _record(self, state, action):
         self.noise_history = self._next_history(state)
-        self.state = np.asarray(state).reshape(-1, 1)
-        self.action = np.asarray(action).reshape(-1, 1)
+        self.state = np.copy(state).reshape(-1, 1)
+        self.action = np.copy(action).reshape(-1, 1)
         self.t += 1
 
     def update(self, state, action, cost):

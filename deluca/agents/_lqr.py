@@ -17,6 +17,7 @@ from scipy.linalg import solve_discrete_are as dare
 
 from deluca.agents.core import Agent
 
+
 class LQR(Agent):
     """
     LQR
@@ -37,15 +38,11 @@ class LQR(Agent):
             None
         """
 
+        A, B = np.asarray(A, dtype=float), np.asarray(B, dtype=float)
         state_size, action_size = B.shape
 
-        if Q is None:
-            Q = np.eye(state_size)
-
-        if R is None:
-            R = np.eye(action_size)
-
-            A, B, Q, R = (np.asarray(v, dtype=float) for v in (A, B, Q, R))
+        Q = np.eye(state_size) if Q is None else np.asarray(Q, dtype=float)
+        R = np.eye(action_size) if R is None else np.asarray(R, dtype=float)
         X = dare(A, B, Q, R)
 
         # compute LQR gain

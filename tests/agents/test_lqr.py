@@ -11,4 +11,19 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""tests.agents.test_lqr"""
+"""Check explicit and default LQR weights against a scalar Riccati solution."""
+
+import numpy as np
+import pytest
+
+from deluca.agents import LQR
+
+
+@pytest.mark.parametrize("R", [None, [[1]], [[3]]])
+def test_scalar_gain_with_array_like_inputs(R):
+    # With A = B = Q = 1, the positive solution satisfies P² = P + R.
+    r = 1 if R is None else R[0][0]
+    p = (1 + np.sqrt(1 + 4 * r)) / 2
+    model = LQR([[1]], [[1]], Q=[[1]], R=R)
+    np.testing.assert_allclose(model.K, [[p / (p + r)]])
+    np.testing.assert_allclose(model([2]), [-2 * p / (p + r)])

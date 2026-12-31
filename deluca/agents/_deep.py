@@ -111,7 +111,7 @@ class Deep(Agent):
         Returns:
             np.ndarray: action to take
         """
-        self.state = state
+        self.state = np.copy(state)
         self.probs = self.policy(state, self.W)
         self.action_index = self.random.rng.choice(len(self.action_space), p=self.probs)
         self.action = self.action_space[self.action_index]

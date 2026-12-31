@@ -4,6 +4,8 @@
 
 Start in Colab with [Predicting a sequence](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/predictors/predicting_a_sequence.ipynb) or [Online nonstochastic control](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/tutorials/online-control.ipynb). Both are self-contained. To use the library from a checkout, run `python -m pip install -e .`. Only Acrobot, CartPole, MountainCar and Pendulum need Gym. For those four, run `python -m pip install -e '.[environments]'`.
 
+Serial experiments work with the base installation. To use multiple workers with `experiment.run(processes=...)`, install `python -m pip install -e '.[parallel]'`.
+
 ## Prediction
 
 Which parts of the past are worth remembering? The [sequence notebook](examples/predictors/predicting_a_sequence.ipynb) gives regression and spectral filtering nine coefficients each. It compares them with a Kalman filter that knows the system, then tries a time series with no external input.
@@ -27,6 +29,8 @@ for x, y in [([1.], [0.]), ([2.], [1.]), ([0.], [2.5])]:
 
 `predict(x)` leaves the learner unchanged. `update(x, y)` returns the same forecast made before seeing `y` and advances one round. If you already have the data, one call to `update` per pair suffices. Regression and spectral filtering support AdaGrad-Norm (default) and Vovk–Azoury–Warmuth (`optimizer="vaw"`). The old `from deluca.agents import SpectralFiltering` import still works.
 
+Use `Preconditioned` with regression or spectral filtering. A Kalman filter already models the original observations. Applying the same filter to a transformed target changes the observation model, so DeLuca rejects that combination for degrees two and above.
+
 ## Control
 
 How well can a controller learn as it acts? Regret compares its cost with that of the best policy in a chosen class in hindsight. Call `action = controller(observation)` to act on the latest observation.
@@ -48,7 +52,7 @@ The second [ICML tutorial](https://www.ehazan.com/control/tutorials/) turns the 
 
 The [setup and test guide](CONTRIBUTING.md) covers all 28 notebooks, including six standalone tutorials. The [validation notes](VALIDATION.md) explain how the code relates to the papers and the book.
 
-**Migrating from JAX.** Use ordinary Python loops and NumPy arrays. The library no longer supports `jax.lax.scan`, JIT compilation or automatic differentiation. The online controllers use explicit gradients for quadratic costs and centered differences for smooth custom stage costs. Random streams have changed. For the last JAX version, use [jax-archive](https://github.com/MinRegret/deluca/tree/jax-archive) at [6e62a16](https://github.com/MinRegret/deluca/commit/6e62a16e24ffb67b0b9014d09bab3875d72daffc). The [original research tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) also remains available.
+**Migrating from JAX to DeLuca 1.0.0.** Use ordinary Python loops and NumPy arrays. The library no longer supports `jax.lax.scan`, JIT compilation or automatic differentiation. The online controllers use explicit gradients for quadratic costs and centered differences for smooth custom stage costs. Random streams have changed. For the last JAX version, use [commit 6e62a16](https://github.com/MinRegret/deluca/tree/6e62a16e24ffb67b0b9014d09bab3875d72daffc) on [jax-archive](https://github.com/MinRegret/deluca/tree/jax-archive). The [original research tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) also remains available.
 
 ## Two experiments in online learning
 
