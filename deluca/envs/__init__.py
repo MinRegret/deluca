@@ -12,23 +12,23 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 from deluca.envs._lds import LDS
-from deluca.envs.classic._acrobot import Acrobot
-from deluca.envs.classic._cartpole import CartPole
-from deluca.envs.classic._mountain_car import MountainCar
-from deluca.envs.classic._pendulum import Pendulum
 from deluca.envs.classic._planar_quadrotor import PlanarQuadrotor
+from deluca.envs.core import GYM_ENVS, HAS_GYM, _check_gym
 from deluca.envs.lung._balloon_lung import BalloonLung
 from deluca.envs.lung._delay_lung import DelayLung
 from deluca.envs.lung._learned_lung import LearnedLung
 
-__all__ = [
-    "Acrobot",
-    "CartPole",
-    "MountainCar",
-    "Pendulum",
-    "PlanarQuadrotor",
-    "LDS",
-    "BalloonLung",
-    "DelayLung",
-    "LearnedLung",
-]
+__all__ = ["PlanarQuadrotor", "LDS", "BalloonLung", "DelayLung", "LearnedLung"]
+
+if HAS_GYM:
+    from deluca.envs.classic._acrobot import Acrobot
+    from deluca.envs.classic._cartpole import CartPole
+    from deluca.envs.classic._mountain_car import MountainCar
+    from deluca.envs.classic._pendulum import Pendulum
+
+    __all__ = [*GYM_ENVS, *__all__]
+
+
+def __getattr__(name):
+    _check_gym(name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

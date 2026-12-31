@@ -1,6 +1,6 @@
 # Reproducing the archive checks
 
-Use the [Python 3.12 environment](CONTRIBUTING.md). Run the tests from the checkout root and run the notebooks with `python scripts/check_notebooks.py`. The runner opens each file in a separate IPython process with the notebook's directory as its working directory. It stops on the first error. It leaves the tracked files free of saved output.
+Use the [Python 3.12 environment](CONTRIBUTING.md). Run the tests from the checkout root and run the notebooks with `python scripts/check_notebooks.py`. The runner starts a separate IPython process for each notebook, stops on the first error and leaves the tracked files free of saved output. The five NumPy tutorials run in empty working directories. Other examples run from their notebook directories.
 
 For the original research code use [74ba003](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d). [1a40670](https://github.com/MinRegret/deluca/tree/1a40670f0537d5411b92066a381f89ed49e904f8) predates the controller corrections. [e8259ab](https://github.com/MinRegret/deluca/tree/e8259ab4df4d6bff47911152929f4ae86f8e473d) precedes the change to AdaGrad-Norm. Changes to costs, timing, initial states and optimizers can change the numbers.
 
@@ -143,7 +143,7 @@ Increasing disturbance amplitude tenfold multiplies the cost of the adaptive ste
 
 ## ICML tutorials
 
-The [online control](examples/tutorials/online-control.ipynb) and [controller verification](examples/tutorials/controller-verification.ipynb) notebooks adapt the [2021 source](https://github.com/google/nsc-tutorial/tree/cf12f837ed8072c55b4c3c802ab8720fe04e2061) under its [MIT license](examples/tutorials/LICENSE). They are self-contained. The notebook runner checks numerical assertions and generates the interactive replay. The code uses current JAX array operations, passes sequences to Matplotlib and needs no external video encoder.
+The [online control](examples/tutorials/online-control.ipynb) and [controller verification](examples/tutorials/controller-verification.ipynb) notebooks adapt the [2021 source](https://github.com/google/nsc-tutorial/tree/cf12f837ed8072c55b4c3c802ab8720fe04e2061) under its [MIT license](examples/tutorials/LICENSE). Both derive their gradients by the chain rule and implement the backward pass in NumPy. The [tests](tests/tutorials/test_icml_gradients.py) compare those gradients to JAX differentiation of the original objectives with unequal memory and replay lengths. The notebook runner generates the interactive replays without an external video encoder.
 
 Both score $x^\top Qx+u^\top Ru$. The original used the dynamics matrix $A$ in place of $Q$. GPC's final replay action now uses the latest disturbance and includes the same bias as the executed policy. This teaching variant retains a warm-up and task-specific constant steps. In the online control notebook, mean costs at the default settings are 4.91 for GPC versus 29.39 for LQR on constant disturbances, and 4.55 versus 14.39 on a sinusoid.
 
@@ -151,7 +151,9 @@ The verification example updates a disturbance generator by projected gradient a
 
 ## Spectral prediction and control
 
-Start with the [OSC notebook](examples/agents/online_spectral_control.ipynb) to approximate a decaying mode and the [DSC notebook](examples/agents/double_spectral_control.ipynb) to reconstruct a noisy observation. These examples use the same two-state plant. The [comparison notebook](examples/agents/spectral_methods.ipynb) then shows predictions and paired control costs across 16 six-state plants. Reproduce the comparison from the checkout root.
+Start with the [spectral filtering notebook](examples/agents/spectral_filtering.ipynb) to predict a signal with two time scales. The [OSC notebook](examples/agents/online_spectral_control.ipynb) approximates a decaying mode and the [DSC notebook](examples/agents/double_spectral_control.ipynb) reconstructs a noisy observation on the same two-state plant. The [tutorial tests](tests/tutorials/) compare NumPy predictions, actions, costs and learned weights with the JAX agents. They also check that composing the two scalar DSC filters by convolution gives the same trajectory as applying the two banks in sequence.
+
+The separate [JAX comparison notebook](examples/agents/spectral_methods.ipynb) shows predictions and paired control costs across 16 six-state plants. Reproduce the comparison from the checkout root.
 
 ```sh
 python scripts/check_spectral.py

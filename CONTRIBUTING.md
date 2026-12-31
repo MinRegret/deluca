@@ -2,9 +2,18 @@
 
 The research archive is open for selected updates on `dev`. To extend DeLuca, fork the repository and work in your own copy.
 
-## Run the checks
+## Run the five standalone tutorials
 
-From the repository root, use Python 3.12 in a fresh virtual environment. The [test requirements](requirements-test.txt) specify the CPU dependencies used for the archive.
+Each notebook contains its own NumPy implementation and uses the standard scientific Python packages in Colab. To run the five from a fresh local environment without installing DeLuca, JAX or Gym, use
+
+```sh
+python -m pip install numpy scipy matplotlib ipython nbformat
+python scripts/check_notebooks.py --tutorials
+```
+
+## Run the full checks
+
+From the repository root, use Python 3.12 in a fresh virtual environment. The [test requirements](requirements-test.txt) include JAX and the optional Gym dependency so the full suite can exercise all environments.
 
 ```sh
 python3.12 -m venv .venv
@@ -15,7 +24,7 @@ python -m pytest -q
 python scripts/check_notebooks.py
 ```
 
-The runner checks all 26 notebooks in separate processes, including both ICML tutorials and all three spectral notebooks. Run `python scripts/check_spectral.py --holdout` to reproduce the [spectral prediction and control tables](VALIDATION.md#spectral-prediction-and-control). The [validation notes](VALIDATION.md) also cover [Adaptive and BPC](VALIDATION.md#adaptive-and-bandit-control) and the [tutorial corrections](VALIDATION.md#icml-tutorials).
+The runner checks all 27 notebooks in separate processes. It runs each standalone tutorial in an empty working directory and blocks imports of DeLuca, JAX and Gym. Run `python scripts/check_spectral.py --holdout` to reproduce the [spectral prediction and control tables](VALIDATION.md#spectral-prediction-and-control). The [validation notes](VALIDATION.md) also cover [Adaptive and BPC](VALIDATION.md#adaptive-and-bandit-control) and the [tutorial corrections](VALIDATION.md#icml-tutorials).
 
 ## Historical material
 

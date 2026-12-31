@@ -3,12 +3,25 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
+TUTORIALS = (
+    EXAMPLES / "tutorials" / "online-control.ipynb",
+    EXAMPLES / "tutorials" / "controller-verification.ipynb",
+    EXAMPLES / "agents" / "spectral_filtering.ipynb",
+    EXAMPLES / "agents" / "online_spectral_control.ipynb",
+    EXAMPLES / "agents" / "double_spectral_control.ipynb",
+)
 
 
 def execute(path):
+    if path.resolve() in TUTORIALS:
+        # Keep the standalone contract even in the full JAX test environment.
+        for name in ("deluca", "gym", "gymnasium", "jax", "jaxlib"):
+            sys.modules[name] = None
+
     import nbformat
     from IPython.core.interactiveshell import InteractiveShell
 
@@ -22,13 +35,17 @@ def execute(path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 2:
+    if len(sys.argv) == 2 and sys.argv[1] != "--tutorials":
         execute(Path(sys.argv[1]))
     else:
-        paths = sorted(p for p in EXAMPLES.rglob("*.ipynb") if ".ipynb_checkpoints" not in p.parts)
+        paths = TUTORIALS if "--tutorials" in sys.argv else sorted(
+            p for p in EXAMPLES.rglob("*.ipynb") if ".ipynb_checkpoints" not in p.parts
+        )
         if not paths:
             raise SystemExit("No notebooks found")
         for path in paths:
-            subprocess.run([sys.executable, __file__, str(path)], cwd=path.parent, timeout=600,
-                           env={**os.environ, "MPLBACKEND": "Agg"}, check=True)
+            with TemporaryDirectory() as empty:
+                cwd = empty if path in TUTORIALS else path.parent
+                subprocess.run([sys.executable, __file__, str(path)], cwd=cwd, timeout=600,
+                               env={**os.environ, "MPLBACKEND": "Agg"}, check=True)
         print(f"Passed {len(paths)} notebooks")

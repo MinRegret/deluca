@@ -14,12 +14,20 @@
 import inspect
 import logging
 
-import gym
 import jax
 import jax.numpy as jnp
 
 from deluca.core import JaxObject
 
+try:
+    from gym import Env as _GymEnv
+except ModuleNotFoundError as exc:
+    if exc.name != "gym":
+        raise
+    _GymEnv = object
+
+GYM_ENVS = ("Acrobot", "CartPole", "MountainCar", "Pendulum")
+HAS_GYM = _GymEnv is not object
 EnvRegistry = {}
 
 logger = logging.getLogger(__name__)
@@ -29,13 +37,22 @@ def default_reward(state, action):
     return -(jnp.sum(jnp.square(state)) + jnp.sum(jnp.square(action)))
 
 
+def _check_gym(name):
+    if not HAS_GYM and name in GYM_ENVS:
+        raise ImportError(
+            f"{name} requires Gym. From the DeLuca checkout, run "
+            "python -m pip install -e '.[environments]'"
+        )
+
+
 def make_env(cls, *args, **kwargs):
     if cls not in EnvRegistry:
+        _check_gym(cls)
         raise ValueError(f"Env `{cls}` not found.")
     return EnvRegistry[cls](*args, **kwargs)
 
 
-class Env(JaxObject, gym.Env):
+class Env(JaxObject, _GymEnv):
     reward_range = (-float("inf"), float("inf"))
     action_space = None
     observation_space = None

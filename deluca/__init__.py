@@ -15,7 +15,14 @@ from deluca._version import __version__
 from deluca.agents.core import Agent
 from deluca.agents.core import make_agent
 from deluca.core import JaxObject
-from deluca.envs.core import Env
-from deluca.envs.core import make_env
 
 __all__ = ["__version__", "Agent", "make_agent", "JaxObject", "Env", "make_env"]
+
+
+def __getattr__(name):
+    # Importing a controller should never load the simulators or Gym.
+    if name in ("envs", "Env", "make_env"):
+        import deluca.envs
+
+        return deluca.envs if name == "envs" else getattr(deluca.envs.core, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
