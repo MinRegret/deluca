@@ -104,9 +104,54 @@ The table gives the median of the 32 **per-system** cost ratios on fresh seeds 3
 
 The new defaults stayed finite in all runs. The script checks that scaling the noise by ten scales each default controller’s mean cost by 100 within 0.1%. These experiments do not establish stability for other systems. Check the baseline gain, step multiplier and projection radius for your application.
 
+## Adaptive and bandit control
+
+### Adaptive
+
+[Adaptive](deluca/agents/_adaptive.py) first evaluates all live experts on the same round. For each current weight $p_i$ and surrogate loss $\ell_i$, it computes
+
+$$
+q_i=p_i\exp[-\eta(\ell_i-\min_j\ell_j)]
+$$
+
+and divides by the largest $q_i$ before clipping. Subtracting the minimum keeps the best expert's exponential equal to one. Normalizing before clipping lets even an expert at the floor take the lead. Otherwise a large common loss can push every weight to the floor and the deterministic tie-break selects the oldest live expert. The [weight tests](tests/agents/test_adaptive_weights.py) check both cases. This update is invariant to adding a common loss. Multiplying the loss differences still changes how sharply the learner reacts.
+
+Run `python scripts/check_adaptive.py` to reproduce the [switching example](examples/agents/Adaptive%20Test.ipynb) at seed 12. The table shows mean realized cost over rounds 300–599, after the switch, and counts rounds in which all live experts tied. The mixed trace alternates every 150 rounds between Gaussian and sinusoidal disturbances. The multiplier scales the entire trace.
+
+| Noise | Scale | Previous cost | Current cost | Ties before | Ties now |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gaussian | 1× | 0.48502 | 0.51427 | 0 | 0 |
+| Gaussian | 10× | 85.78496 | 58.25496 | 139 | 0 |
+| Mixed | 1× | 0.78966 | 0.75212 | 0 | 0 |
+| Mixed | 10× | 129.40539 | 71.75158 | 213 | 0 |
+
+At 10× noise, cost fell by 32% and 45%. At the original scale, Gaussian cost rose by 6% on this seed. Eliminating artificial ties does not guarantee lower cost on every sequence.
+
+### Bandit perturbation control
+
+[BPC](deluca/agents/_bpc.py) applies AdaGrad-Norm to the delayed bandit estimate when it leaves the queue. It uses multiplier 0.01 by default. `decay=False` restores the previous constant step of 0.005 and `decay=True` uses $0.005/(\mathrm{start\_time}+t+1)^{3/4}$ with $t$ starting at zero. `lr_scale` overrides either multiplier. The [tests](tests/agents/test_bpc_steps.py) check delay, projection, rescaling and both feedback conventions.
+
+Run `python scripts/check_bpc.py` for seeds 0–127 and `python scripts/check_bpc.py --holdout` for seeds 128–255. On the [two-state plant](examples/agents/BPC%20test.ipynb), each policy starts at zero state with the LQR gain and runs 1,000 rounds. All BPC variants share the same perturbation directions. Each column reports the median of paired cumulative cost ratios to LQR on the holdout seeds.
+
+| BPC setting | Standard Gaussian | Sine |
+| --- | ---: | ---: |
+| Previous constant step | 1.5318 | 1.3825 |
+| AdaGrad-Norm | 1.0012 | 1.0009 |
+| Exploration alone, `lr_scale=0` | 1.0000 | 1.0001 |
+
+Increasing disturbance amplitude tenfold multiplies the cost of the adaptive step by 100 within relative tolerance $10^{-4}$. The new default avoids much of the old fixed step's excess cost. Exploration alone also stays close to LQR. This comparison gives little evidence that the learned correction improves on LQR.
+
+## ICML tutorials
+
+The [online control](examples/tutorials/online-control.ipynb) and [controller verification](examples/tutorials/controller-verification.ipynb) notebooks adapt the [2021 source](https://github.com/google/nsc-tutorial/tree/cf12f837ed8072c55b4c3c802ab8720fe04e2061) under its [MIT license](examples/tutorials/LICENSE). They are self-contained. The notebook runner checks numerical assertions and generates the interactive replay. The code uses current JAX array operations, passes sequences to Matplotlib and needs no external video encoder.
+
+Both score $x^\top Qx+u^\top Ru$. The original used the dynamics matrix $A$ in place of $Q$. GPC's final replay action now uses the latest disturbance and includes the same bias as the executed policy. This teaching variant retains a warm-up and task-specific constant steps. In the online control notebook, mean costs at the default settings are 4.91 for GPC versus 29.39 for LQR on constant disturbances, and 4.55 versus 14.39 on a sinusoid.
+
+The verification example updates a disturbance generator by projected gradient ascent with separate history and replay lengths. It is a teaching heuristic. Each controller induces its own disturbance sequence. Check disturbance energy alongside cost before interpreting the results.
+
 ## Spectral prediction and control
 
-The [notebook](examples/agents/spectral_methods.ipynb) shows the filters, predictions and paired control costs. Reproduce the experiment from the checkout root.
+Start with the [OSC notebook](examples/agents/online_spectral_control.ipynb) to approximate a decaying mode and the [DSC notebook](examples/agents/double_spectral_control.ipynb) to reconstruct a noisy observation. These examples use the same two-state plant. The [comparison notebook](examples/agents/spectral_methods.ipynb) then shows predictions and paired control costs across 16 six-state plants. Reproduce the comparison from the checkout root.
 
 ```sh
 python scripts/check_spectral.py

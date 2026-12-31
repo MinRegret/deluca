@@ -183,7 +183,7 @@ def test_drc_default_settings_on_sinusoidal_example():
 
 def test_bpc_normalized_directions_and_delayed_gradient():
     one = jnp.eye(1)
-    agent = BPC(one, one, K=0 * one, H=2, delta=0.1, lr_scale=0.001)
+    agent = BPC(one, one, K=0 * one, H=2, delta=0.1, lr_scale=0.001, decay=False)
     for _ in range(2):
         agent.update(one, one, 0.0)
         np.testing.assert_allclose(np.linalg.norm(agent.M), 0.1, rtol=1e-6)

@@ -15,7 +15,7 @@ python -m pytest -q
 python scripts/check_notebooks.py
 ```
 
-The runner checks all 22 notebooks in separate processes. Run `python scripts/check_spectral.py --holdout` to reproduce the [spectral prediction and control tables](VALIDATION.md#spectral-prediction-and-control). The [validation notes](VALIDATION.md) describe the scope and the differences from the research version.
+The runner checks all 26 notebooks in separate processes, including both ICML tutorials and all three spectral notebooks. Run `python scripts/check_spectral.py --holdout` to reproduce the [spectral prediction and control tables](VALIDATION.md#spectral-prediction-and-control). The [validation notes](VALIDATION.md) also cover [Adaptive and BPC](VALIDATION.md#adaptive-and-bandit-control) and the [tutorial corrections](VALIDATION.md#icml-tutorials).
 
 ## Historical material
 

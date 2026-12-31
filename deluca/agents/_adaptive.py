@@ -37,7 +37,8 @@ class Adaptive(Agent):
     """DeLuca's deterministic highest-weight expert variant.
 
     Experts share observed disturbances and are evaluated by truncated
-    rollouts. The randomized sampling guarantee of MARC does not apply.
+    rollouts. Each update uses losses relative to the best live expert.
+    The randomized sampling guarantee of MARC does not apply.
     """
 
     def __init__(
@@ -56,6 +57,8 @@ class Adaptive(Agent):
     ) -> None:
         if min(T, HH, expert_density) < 1 or not 0 < eps <= inf:
             raise ValueError("Invalid horizon, expert density or weight bounds")
+        if not np.isfinite(eta) or eta < 0:
+            raise ValueError("eta must be finite and nonnegative")
         self.n, self.m = B.shape
         self.cost_fn = cost_fn = cost_fn or quad_loss
         self.t = 0
@@ -99,6 +102,15 @@ class Adaptive(Agent):
 
         self.policy_loss = policy_loss
 
+    def _updated_weights(self, weights, losses):
+        """Multiplicative weights on the live experts, before births and deaths."""
+        if not np.isfinite(losses).all():
+            raise FloatingPointError("Nonfinite Adaptive expert loss")
+        # One factor is always 1, even if every loss is large. Normalize
+        # before flooring so an expert starting at eps can take the lead.
+        updated = weights * np.exp(-self.eta * (losses - losses.min()))
+        return np.clip(updated / updated.max(), self.eps, self.inf)
+
     def __call__(self, x, A, B):
         if self.t >= self.T:
             raise IndexError("Adaptive horizon exhausted")
@@ -108,11 +120,12 @@ class Adaptive(Agent):
         self.w = jnp.roll(self.w, -1, axis=0).at[-1].set(disturbance)
         self.u = self.learners[np.argmax(self.weights)].get_action(column)
 
-        for i, learner in self.learners.items():
-            loss = self.policy_loss(learner, A, B, column, self.w)
-            self.weights[i] = np.clip(
-                self.weights[i] * np.exp(-self.eta * float(loss)), self.eps, self.inf
-            )
+        live = list(self.learners)
+        losses = np.array([
+            float(self.policy_loss(self.learners[i], A, B, column, self.w)) for i in live
+        ])
+        self.weights[live] = self._updated_weights(self.weights[live], losses)
+        for learner in self.learners.values():
             learner.update(column, u=self.u)
             if isinstance(learner, GPC):
                 # On the next arrival this is the transition that generated x.
@@ -135,6 +148,7 @@ class Adaptive(Agent):
                 del self.learners[i]
                 self.weights[i] = 0
 
+        # The leading expert may just have expired.
         self.weights /= min(1, np.max(self.weights))
         self.x, self.A, self.B = column, A, B
         return self.u.ravel() if x.ndim == 1 else self.u

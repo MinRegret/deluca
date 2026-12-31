@@ -13,11 +13,13 @@
 # limitations under the License.
 """deluca.agents._bpc"""
 from numbers import Real
+from typing import Optional
 
 import jax
 import jax.numpy as jnp
 
 from deluca.agents._lqr import LQR
+from deluca.agents._steps import step_size
 from deluca.agents.core import Agent
 
 
@@ -34,19 +36,25 @@ def generate_uniform(shape, norm=1.0, key=None):
 
 
 @jax.jit
-def _advance(t, cost, center, directions, gradients, key, lr, decay, radius, delta, start_time=0):
+def _advance(t, cost, center, directions, gradients, key, grad_sq, lr, decay, radius, delta,
+             start_time):
     """Algorithm 2 of Gradu, Hallman and Hazan (2020), after playing round t."""
     H = directions.shape[0]
     estimate = center.size / delta * jnp.asarray(cost).reshape(()) * directions.sum(axis=0)
     gradients = jnp.roll(gradients, -1, axis=0).at[-1].set(jnp.where(t >= H, estimate, 0))
-    rate = lr / jnp.where(decay, (start_time + t + 1) ** 0.75, 1)
-    center = center - rate * gradients[0]  # g_{t-H+1}
+    # Normalize only the estimate leaving the delay queue, g_{t-H+1}.
+    gradient = gradients[0]
+    if decay is None:
+        rate, grad_sq = step_size(gradient, grad_sq, lr, decay, t)
+    else:
+        rate = lr / jnp.where(decay, (start_time + t + 1) ** 0.75, 1)
+    center = center - rate * gradient
     limit = radius - delta
     center *= limit / jnp.maximum(limit, jnp.linalg.norm(center))
     key, sample = jax.random.split(key)
     direction = generate_uniform(center.shape, key=sample)
     directions = jnp.roll(directions, -1, axis=0).at[-1].set(direction)
-    return center, directions, gradients, key
+    return center, directions, gradients, key, grad_sq
 
 
 class BPC(Agent):
@@ -54,6 +62,12 @@ class BPC(Agent):
 
     Call agent(x_t, cost_{t-1}), passing a dummy zero on the first round.
     Alternatively use get_action(x_t), followed by update(x_t, u_t, cost_t).
+
+    The default uses AdaGrad-Norm with multiplier lr_scale=0.01 on the
+    delayed bandit estimates. Set decay=False for a constant step or
+    decay=True for lr_scale / (start_time + t + 1)**0.75. Both legacy
+    schedules default to lr_scale=0.005. Set lr_scale=0 to keep exploring
+    around the initial gain without learning a correction.
     """
 
     def __init__(
@@ -65,8 +79,8 @@ class BPC(Agent):
         K: jnp.ndarray = None,
         start_time: int = 0,
         H: int = 5,
-        lr_scale: Real = 0.005,
-        decay: bool = False,
+        lr_scale: Optional[Real] = None,
+        decay: Optional[bool] = None,
         delta: Real = 0.01,
         radius: Real = 1.0,
         seed: int = 0,
@@ -75,10 +89,14 @@ class BPC(Agent):
             raise ValueError("Require H >= 1 and 0 < delta < radius")
         if start_time < 0:
             raise ValueError("start_time must be nonnegative")
+        if lr_scale is None:
+            lr_scale = 0.01 if decay is None else 0.005
+        self.lr_scale = lr_scale
         self.d_state, self.d_action = B.shape
         self.t = 0
         self.K = K if K is not None else LQR(A, B, Q, R).K
         self.center = jnp.zeros((H, self.d_action, self.d_state))
+        self.grad_sq = jnp.zeros((), dtype=self.center.dtype)
         self.key, sample = jax.random.split(jax.random.PRNGKey(seed))
         self.eps = jnp.zeros((H,) + self.center.shape)
         self.gradients = jnp.zeros_like(self.eps)
@@ -95,9 +113,11 @@ class BPC(Agent):
         return action
 
     def _observe(self, t, cost):
-        current = self.center, self.eps, self.gradients, self.key
-        updated = _advance(t, cost, *current, self.lr_scale, self.decay, self.radius, self.delta, self.start_time)
-        self.center, self.eps, self.gradients, self.key = (
+        current = self.center, self.eps, self.gradients, self.key, self.grad_sq
+        updated = _advance(
+            t, cost, *current, self.lr_scale, self.decay, self.radius, self.delta, self.start_time
+        )
+        self.center, self.eps, self.gradients, self.key, self.grad_sq = (
             jnp.where(t >= 0, new, old) for new, old in zip(updated, current)
         )
         self.M = jnp.where(t >= 0, self.center + self.delta * self.eps[-1], self.M)
