@@ -8,7 +8,7 @@
 
 See the [Python 3.12 setup and test instructions](CONTRIBUTING.md) and the [example notebooks](examples/). The [validation notes](VALIDATION.md) map the controllers to the papers and control book, describe the numerical checks, and explain differences from the published algorithms. The corrected code can give different results from the original experiments.
 
-[Scientific reproducibility](VALIDATION.md#scientific-reproducibility) covers the finite-difference correction in the paper, the feedback fix in DRC and the effect of its new defaults.
+GPC and DRC use **AdaGrad-Norm** by default. Pass `decay=True` to reproduce the previous inverse-time steps or `decay=False` for a constant step. See the [step-size experiments](VALIDATION.md#step-sizes-for-gpc-and-drc) and [how DRC implements Chapter 15’s Gradient Response Controller](VALIDATION.md#chapter-15-and-grc).
 
 ## Two experiments in online learning
 

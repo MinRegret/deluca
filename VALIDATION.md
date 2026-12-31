@@ -2,7 +2,7 @@
 
 Use the [Python 3.12 environment](CONTRIBUTING.md). Run the tests from the checkout root and run the notebooks with `python scripts/check_notebooks.py`. The runner opens each file in a separate IPython process with the notebook's directory as its working directory. It stops on the first error. It leaves the tracked files free of saved output.
 
-For the original research code use [74ba003](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d). [1a40670](https://github.com/MinRegret/deluca/tree/1a40670f0537d5411b92066a381f89ed49e904f8) is the snapshot immediately before this review. Changes to costs, timing, initial states and optimizers can change the numbers.
+For the original research code use [74ba003](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d). [1a40670](https://github.com/MinRegret/deluca/tree/1a40670f0537d5411b92066a381f89ed49e904f8) predates the controller corrections. [e8259ab](https://github.com/MinRegret/deluca/tree/e8259ab4df4d6bff47911152929f4ae86f8e473d) precedes the change to AdaGrad-Norm. Changes to costs, timing, initial states and optimizers can change the numbers.
 
 ## What the tests check
 
@@ -13,7 +13,7 @@ The reference text is Hazan and Singh, [Introduction to Online Control, version 
 | LQR and H∞ | Chapters 5–6. Check the discrete Riccati solution, sign of feedback, stability, saddle-point equations and strict feasibility of the finite-horizon disturbance maximization. H∞ uses zero terminal cost. |
 | GPC | Chapter 7 and [Agarwal et al., Algorithm 1](https://arxiv.org/abs/1902.08721). Compare the surrogate to an explicit replay, including unequal memory lengths, nonidentity weights and the last available disturbance. The buffer is oldest first. The optional radius bounds the stacked Frobenius norm. |
 | BPC | [Gradu, Hallman and Hazan, Algorithm 2](https://arxiv.org/abs/2008.05523). Check unit directions, dimension divided by exploration radius, the delay queue and projection. The two calling conventions receive previous-round or same-round feedback respectively. |
-| Disturbance response | [Simchowitz, Singh and Hazan](https://proceedings.mlr.press/v125/simchowitz20a.html). Reconstruct the output under baseline feedback alone. Compare the gradient against a direct rollout that recomputes the hypothetical past actions. |
+| Disturbance response | [Chapters 14–15](#chapter-15-and-grc) and [Simchowitz, Singh and Hazan](https://proceedings.mlr.press/v125/simchowitz20a.html). Reconstruct the output under baseline feedback alone. Compare the gradient against a direct rollout that recomputes the hypothetical past actions. |
 | Adaptive control | [Gradu et al.](https://proceedings.mlr.press/v211/gradu23a.html). Check expert lifetimes and disturbance reconstruction when dynamics switch. DeLuca selects the highest-weight live expert deterministically. The paper's randomized MARC guarantee does not carry over. |
 | iLQR | [Li and Todorov](https://www.scitepress.org/papers/2004/11439/11439.pdf) and [Tassa et al.](https://roboti.us/lab/papers/TassaIROS12.pdf). Check backward gains, cross derivatives, singular action curvature and a fixed initial state throughout the line search. The nominal actions replay open loop. |
 | PID and stochastic policies | Check the discrete integral and difference, category indexing, stable softmax and discounted returns. |
@@ -40,7 +40,7 @@ For $F=A-BKC$ and $z_0=0$, the corrected controller forms $y_t^0=y_t-Cz_t$ and u
 
 Run `python scripts/check_drc.py` after [installation](CONTRIBUTING.md). The first check fixes $A=1.2$, $B=C=x_0=1$, $K=0.7$ and zero noise. At the same explicit settings, the previous state magnitude at step 100 was about 49 million. The corrected state stays finite for 250 steps and falls below $10^{-6}$ by step 30.
 
-The second check varies the initial state across 250 seeds of the stable sinusoidal example, holding controller initialization fixed. Each run averages $\|x_t\|^2+\|u_t\|^2$ over 100 steps. For DRC without baseline feedback, the separate change in defaults has the following effect.
+The second check varies the initial state across 250 seeds of the two-state sinusoidal example. It fixes the controller initialization seed and averages $\|x_t\|^2+\|u_t\|^2$ over 100 steps. With inverse-time steps, DRC without baseline feedback gave the following results.
 
 | Initial step | Stacked Frobenius radius | Runs with mean cost above 100 |
 | --- | --- | --- |
@@ -48,7 +48,60 @@ The second check varies the initial state across 250 seeds of the stable sinusoi
 | 0.01 | 1,000 | 3 / 250 |
 | 0.01 | 1 | 0 / 250 |
 
-The last row gives the new defaults. These are empirical choices for the example. Other scales may require different values of `lr_scale` and `RM`.
+The last row was the previous default. Keeping the same radius and switching to AdaGrad-Norm changed the average cost across starts from 0.517 to 0.505 for DRC. For GPC the change in defaults reduced it from 0.827 to 0.623.
+
+### Chapter 15 and GRC
+
+Chapter 14 defines the disturbance-response policy class. The [Gradient Response Controller (GRC), Chapter 15, Algorithm 9](https://arxiv.org/pdf/2211.09619v9#page=184), learns a policy in this class by projected gradient descent. The [DRC agent](deluca/agents/_drc.py) implements both the policy and the update.
+
+With $K=0$, first subtract $Cz_t$ from the current observation $y_t$. Use this natural observation and the preceding `m - 1` observations to choose $u_t$. Only then advance $z_{t+1}=Az_t+Bu_t$. The gradient recomputes the past controls with the current policy. By default this replay includes up to 50 past transitions.
+
+For a stable system with a fixed quadratic cost and horizon $T$, the following settings give Algorithm 9 with a Frobenius ball of radius $R$, step $\eta$ and lags $0,\ldots,L$.
+
+```python
+from deluca.agents import DRC
+
+controller = DRC(A, B, C=C, m=L + 1, h=max(1, T - 1), RM=R, lr_scale=eta, decay=False)
+```
+
+Here `m` counts policy coefficients and `h` sets the replay length. The [full replay test](tests/agents/test_controller_math.py) compares each action and projected update with an independent calculation on a partially observed system. Finite replay, baseline feedback and adaptive steps change the algorithm, so the book’s guarantee does not automatically apply to the defaults.
+
+### Step sizes for GPC and DRC
+
+Let $g_t$ be the gradient of the surrogate loss with respect to all policy coefficients. Both controllers use a single AdaGrad-Norm step before any projection.
+
+$$
+\eta_t = \frac{\alpha}{\max\{10^{-8},\sqrt{\sum_{s=1}^t \|g_s\|_F^2}\}}.
+$$
+
+| Argument | Step on round $t$, starting at 1 | GPC scale | DRC scale |
+| --- | --- | ---: | ---: |
+| Omit `decay` or pass `None` | AdaGrad-Norm | 0.03 | 0.01 |
+| `decay=True` | $\alpha/t$ | 0.005 | 0.01 |
+| `decay=False` | $\alpha$ | 0.005 | 0.01 |
+
+`lr_scale` overrides $\alpha$ and also sets the random initialization scale in DRC. GPC’s `start_time` offsets the inverse-time counter. The [step tests](tests/agents/test_step_sizes.py) check a zero gradient, accumulation, projection, both legacy schedules and disturbance scaling.
+
+For a linear system started at zero with quadratic costs, multiplying all disturbances by ten multiplies the surrogate gradients at a fixed policy by 100. AdaGrad-Norm cancels this factor when the denominator exceeds its numerical floor. The legacy schedules can give very large costs for **both** controllers and nonfinite values for GPC.
+
+```sh
+python scripts/check_drc.py
+python scripts/check_steps.py
+python scripts/check_steps.py --holdout
+```
+
+The [ten-state experiment](scripts/check_steps.py) draws Gaussian matrices $A,B$, rescales $A$ to spectral radius 0.9 and uses three inputs. Every controller faces the same disturbances for 1,000 steps, including startup. The first 32 systems (seeds 0–31) were used to choose the GPC multiplier. This run also tests negative correlation and a smaller input matrix.
+
+The table gives the median of the 32 **per-system** cost ratios on fresh seeds 32–63. DRC starts without feedback, so its reference is zero input. GPC starts at the LQR gain, so its reference is LQR. The disturbances are white Gaussian noise or a stationary Gaussian AR(1) process with correlation 0.9. Each pair of columns gives the marginal standard deviation.
+
+| Controller | Noise | Previous, 1 | Previous, 10 | AdaGrad-Norm, 1 | AdaGrad-Norm, 10 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| DRC / zero | White | 18.035 | 37.962 | 0.850 | 0.850 |
+| DRC / zero | Correlated | 68.598 | 186.860 | 0.677 | 0.677 |
+| GPC / LQR | White | 1.026 | All nonfinite | 1.008 | 1.008 |
+| GPC / LQR | Correlated | 0.811 | All nonfinite | 0.798 | 0.798 |
+
+The new defaults stayed finite in all runs. The script checks that scaling the noise by ten scales each default controller’s mean cost by 100 within 0.1%. These experiments do not establish stability for other systems. Check the baseline gain, step multiplier and projection radius for your application.
 
 ## Two experiments in online learning
 

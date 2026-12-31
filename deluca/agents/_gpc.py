@@ -14,12 +14,13 @@
 """deluca.agents._gpc"""
 from functools import partial
 from numbers import Real
-from typing import Callable
+from typing import Callable, Optional
 
 import jax
 import jax.numpy as jnp
 
 from deluca.agents._lqr import LQR
+from deluca.agents._steps import step_size
 from deluca.agents.core import Agent
 
 
@@ -46,12 +47,12 @@ class GPC(Agent):
         cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
         H: int = 3,
         HH: int = 2,
-        lr_scale: Real = 0.005,
-        decay: bool = True,
+        lr_scale: Optional[Real] = None,
+        decay: Optional[bool] = None,
         radius: Real = None,
     ) -> None:
         """
-        Description: Initialize the dynamics of the model.
+        Learn a disturbance-action correction to a baseline controller.
 
         Args:
             A (jnp.ndarray): system dynamics
@@ -59,13 +60,16 @@ class GPC(Agent):
             Q (jnp.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
             R (jnp.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
             K (jnp.ndarray): Starting policy (optional). Defaults to LQR gain.
-            start_time (int):
-            cost_fn (Callable[[jnp.ndarray, jnp.ndarray], Real]):
-            H (postive int): history of the controller
-            HH (positive int): history of the system
-            lr_scale (Real):
+            start_time (int): initial round counter for inverse-time decay.
+            cost_fn: stage cost, defaulting to the quadratic cost with Q and R.
+            H (positive int): history of the controller
+            HH (nonnegative int): history of the system
+            lr_scale: AdaGrad-Norm multiplier (0.03), or the initial step
+                for either legacy schedule (0.005).
+            decay: None uses AdaGrad-Norm. True uses lr_scale / (t + 1)
+                and False uses a constant step. Both can require retuning
+                when the disturbance or cost scale changes.
             radius (Real): optional Frobenius norm bound for M.
-            decay (Real):
         """
 
         if H < 1 or HH < 0 or (radius is not None and radius <= 0):
@@ -82,6 +86,8 @@ class GPC(Agent):
 
         self.H, self.HH = H, HH
 
+        if lr_scale is None:
+            lr_scale = 0.03 if decay is None else 0.005
         self.lr_scale, self.decay = lr_scale, decay
 
         # Model Parameters
@@ -89,6 +95,7 @@ class GPC(Agent):
         self.K = K if K is not None else LQR(self.A, self.B, Q, R).K
 
         self.M = jnp.zeros((H, d_action, d_state))
+        self.grad_sq = jnp.zeros((), dtype=self.M.dtype)
 
         # Past H + HH noises ordered increasing in time
         self.noise_history = jnp.zeros((H + HH, d_state, 1))
@@ -138,7 +145,7 @@ class GPC(Agent):
     def update(self, state, u):
         self.noise_history = self._next_history(state)
         delta_M = self.grad(self.M, self.noise_history)
-        lr = self.lr_scale / jnp.where(self.decay, self.t + 1, 1)
+        lr, self.grad_sq = step_size(delta_M, self.grad_sq, self.lr_scale, self.decay, self.t)
         self.M -= lr * delta_M
         if self.radius is not None:
             self.M *= self.radius / jnp.maximum(self.radius, jnp.linalg.norm(self.M))

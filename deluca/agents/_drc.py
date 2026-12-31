@@ -13,13 +13,15 @@
 # limitations under the License.
 """Disturbance-response control (Simchowitz, Singh and Hazan, 2020)."""
 from numbers import Real
-from typing import Callable
+from typing import Callable, Optional
 
 import jax
 import jax.numpy as jnp
 
+from deluca.agents._steps import step_size
 from deluca.agents.core import Agent
 from deluca.utils import Random
+
 
 def quad_loss(x: jnp.ndarray, u: jnp.ndarray) -> Real:
     """
@@ -46,7 +48,7 @@ class DRC(Agent):
         m: int = 10,
         h: int = 50,
         lr_scale: Real = 0.01,
-        decay: bool = True,
+        decay: Optional[bool] = None,
         RM: Real = 1.0,
         seed: int = 0
     ) -> None:
@@ -60,8 +62,14 @@ class DRC(Agent):
         response to h transitions. See Simchowitz et al. (2020), Appendix G.2,
         specialized to static output feedback.
 
-        RM bounds the stacked Frobenius norm. Tune it and lr_scale for the
-        system and cost scale. The historical settings were 1000 and 0.03.
+        With K=0 this is the Gradient Response Controller of Chapter 15,
+        Algorithm 9, with m coefficients including the current observation.
+        Set decay=False and h >= T-1 for constant steps and full replay.
+
+        By default AdaGrad-Norm uses lr_scale as its multiplier. Set decay=True
+        for lr_scale / (t + 1) or False for a constant step. As before, lr_scale
+        also sets the random initialization scale. RM bounds the stacked
+        Frobenius norm.
         """
         if m < 1 or h < 1 or RM <= 0:
             raise ValueError("m, h and RM must be positive")
@@ -74,6 +82,7 @@ class DRC(Agent):
         self.random = Random(seed)
         initial = lr_scale * jax.random.normal(self.random.generate_key(), (m, d, p))
         self.M = initial * (RM / jnp.maximum(RM, jnp.linalg.norm(initial)))
+        self.grad_sq = jnp.zeros((), dtype=self.M.dtype)
 
         # z = actual state minus the state under baseline feedback alone.
         self.z = jnp.zeros((n, 1))
@@ -127,7 +136,7 @@ class DRC(Agent):
 
     def update_params(self, obs, u):
         delta_M = self.grad(self.M, self.G, self.y_nat, self.us)
-        lr = self.lr_scale / jnp.where(self.decay, self.t + 1, 1)
+        lr, self.grad_sq = step_size(delta_M, self.grad_sq, self.lr_scale, self.decay, self.t)
         M = self.M - lr * delta_M
         self.M = M * (self.RM / jnp.maximum(self.RM, jnp.linalg.norm(M)))
         u = jnp.asarray(u).reshape(-1, 1)

@@ -85,6 +85,34 @@ def test_drc_gradient_includes_past_hypothetical_actions(feedback):
     np.testing.assert_allclose(gradient, reference, rtol=1e-6)
 
 
+def test_drc_matches_chapter_15_grc_with_full_replay():
+    # Algorithm 9 with one lag and a scalar observation of a two-state plant.
+    A = np.array([[.5, .3], [0., .6]])
+    b, c = np.array([.2, 1.]), np.array([1., -.5])
+    noise = [[.1, .5], [-1., .2], [.3, -.2], [0., 0.]]
+    agent = DRC(jnp.array(A), jnp.array(b[:, None]), C=jnp.array(c[None, :]),
+                m=2, h=len(noise) - 1, decay=False, lr_scale=.05, RM=.25)
+    M = np.array([.2, -.1])
+    agent.M = jnp.array(M[:, None, None])
+    x = natural = np.array([1., -.5])
+    previous = 0.
+    # For a fixed M, the counterfactual state equals natural + S @ M.
+    S = np.zeros((2, 2))
+    for w in noise:
+        features = np.array([c @ natural, previous])
+        u = features @ M
+        actual = agent(jnp.array([c @ x]))
+        np.testing.assert_allclose(actual, u, atol=1e-6)
+        y = c @ (natural + S @ M)
+        M -= .05 * 2 * (y * (c @ S) + u * features)
+        M *= .25 / max(.25, np.linalg.norm(M))
+        np.testing.assert_allclose(agent.M.ravel(), M, atol=1e-6)
+        S = A @ S + np.outer(b, features)
+        previous = features[0]
+        natural = A @ natural + w
+        x = A @ x + b * u + w
+
+
 def test_drc_nature_observation_retains_older_inputs():
     one = jnp.eye(1)
     agent = DRC(0.5 * one, one, C=2 * one, h=1, m=1)
