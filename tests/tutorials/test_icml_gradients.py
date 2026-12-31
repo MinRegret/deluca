@@ -1,10 +1,9 @@
-"""Check the explicit ICML tutorial gradients against the original JAX objectives."""
+"""Check the explicit ICML tutorial gradients against numerical derivatives."""
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from deluca.core import jacobian
 from tests.tutorials import definitions
 
 
@@ -27,13 +26,13 @@ def test_gpc_gradient(path):
         def action(y, history):
             return -K @ y + matrix[:, :-1] @ history.ravel() + matrix[:, -1]
 
-        y = jnp.zeros(2)
+        y = np.zeros(2)
         for h in range(H):
             y = A @ y + B @ action(y, W[h:h + m]) + W[h + m]
         u = action(y, W[-m:])
         return y @ Q @ y + u @ R @ u
 
-    expected, derivative = jax.value_and_grad(loss)(M)
+    expected, derivative = loss(M), jacobian(loss, M)
     actual, grad = ns["proxy"](M, W)
     np.testing.assert_allclose(actual, expected, rtol=2e-6)
     np.testing.assert_allclose(grad, derivative, atol=2e-6, rtol=2e-6)
@@ -56,7 +55,9 @@ def test_disturbance_gradient():
             x = A @ x + B @ commands[h + m] + w
         return x @ Q @ x
 
-    expected, (dE, db) = jax.value_and_grad(stress, argnums=(0, 1))(E, bias)
+    expected = stress(E, bias)
+    dE = jacobian(lambda matrix: stress(matrix, bias), E)
+    db = jacobian(lambda offset: stress(E, offset), bias)
     actual, grad_E, grad_bias = ns["stress"](E, bias, commands, initial)
     np.testing.assert_allclose(actual, expected, rtol=2e-6)
     np.testing.assert_allclose(grad_E, dE, atol=2e-6, rtol=2e-6)
@@ -64,7 +65,7 @@ def test_disturbance_gradient():
 
 
 def test_tutorial_costs():
-    # Mean costs over the 100 rounds of the original JAX examples.
+    # Mean costs over the 100 rounds of the original examples.
     ns = definitions(ONLINE)
     W = np.ones((ns["T"], ns["n"]))
     sine = W * np.sin(8 * np.pi * np.arange(ns["T"])[:, None] / ns["T"])

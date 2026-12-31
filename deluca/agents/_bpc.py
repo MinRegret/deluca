@@ -15,8 +15,7 @@
 from numbers import Real
 from typing import Optional
 
-import jax
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.agents._lqr import LQR
 from deluca.agents._steps import step_size
@@ -25,36 +24,9 @@ from deluca.agents.core import Agent
 
 def generate_uniform(shape, norm=1.0, key=None):
     """A single isotropic direction, scaled to the specified norm."""
-    if key is None:
-        # Preserve the standalone helper's NumPy random-state behavior.
-        import numpy as np
-
-        v = np.random.normal(size=shape)
-        return norm * v / np.linalg.norm(v)
-    v = jax.random.normal(key, shape)
-    return norm * v / jnp.linalg.norm(v)
-
-
-@jax.jit
-def _advance(t, cost, center, directions, gradients, key, grad_sq, lr, decay, radius, delta,
-             start_time):
-    """Algorithm 2 of Gradu, Hallman and Hazan (2020), after playing round t."""
-    H = directions.shape[0]
-    estimate = center.size / delta * jnp.asarray(cost).reshape(()) * directions.sum(axis=0)
-    gradients = jnp.roll(gradients, -1, axis=0).at[-1].set(jnp.where(t >= H, estimate, 0))
-    # Normalize only the estimate leaving the delay queue, g_{t-H+1}.
-    gradient = gradients[0]
-    if decay is None:
-        rate, grad_sq = step_size(gradient, grad_sq, lr, decay, t)
-    else:
-        rate = lr / jnp.where(decay, (start_time + t + 1) ** 0.75, 1)
-    center = center - rate * gradient
-    limit = radius - delta
-    center *= limit / jnp.maximum(limit, jnp.linalg.norm(center))
-    key, sample = jax.random.split(key)
-    direction = generate_uniform(center.shape, key=sample)
-    directions = jnp.roll(directions, -1, axis=0).at[-1].set(direction)
-    return center, directions, gradients, key, grad_sq
+    rng = np.random if key is None else np.random.default_rng(key)
+    v = rng.normal(size=shape)
+    return norm * v / np.linalg.norm(v)
 
 
 class BPC(Agent):
@@ -72,11 +44,11 @@ class BPC(Agent):
 
     def __init__(
         self,
-        A: jnp.ndarray,
-        B: jnp.ndarray,
-        Q: jnp.ndarray = None,
-        R: jnp.ndarray = None,
-        K: jnp.ndarray = None,
+        A: np.ndarray,
+        B: np.ndarray,
+        Q: np.ndarray = None,
+        R: np.ndarray = None,
+        K: np.ndarray = None,
         start_time: int = 0,
         H: int = 5,
         lr_scale: Optional[Real] = None,
@@ -95,16 +67,16 @@ class BPC(Agent):
         self.d_state, self.d_action = B.shape
         self.t = 0
         self.K = K if K is not None else LQR(A, B, Q, R).K
-        self.center = jnp.zeros((H, self.d_action, self.d_state))
-        self.grad_sq = jnp.zeros((), dtype=self.center.dtype)
-        self.key, sample = jax.random.split(jax.random.PRNGKey(seed))
-        self.eps = jnp.zeros((H,) + self.center.shape)
-        self.gradients = jnp.zeros_like(self.eps)
-        self.eps = self.eps.at[-1].set(generate_uniform(self.center.shape, key=sample))
+        self.center = np.zeros((H, self.d_action, self.d_state))
+        self.grad_sq = np.zeros((), dtype=self.center.dtype)
+        self.key = np.random.default_rng(seed)
+        self.eps = np.zeros((H,) + self.center.shape)
+        self.gradients = np.zeros_like(self.eps)
+        self.eps[-1] = generate_uniform(self.center.shape, key=self.key)
         self.M = self.center + delta * self.eps[-1]
-        self.noise_history = jnp.zeros((H, self.d_state, 1))
-        self.state = jnp.zeros((self.d_state, 1))
-        self.action = jnp.zeros((self.d_action, 1))
+        self.noise_history = np.zeros((H, self.d_state, 1))
+        self.state = np.zeros((self.d_state, 1))
+        self.action = np.zeros((self.d_action, 1))
 
     def __call__(self, state, cost):
         self._observe(self.t - 1, cost)
@@ -113,19 +85,31 @@ class BPC(Agent):
         return action
 
     def _observe(self, t, cost):
-        current = self.center, self.eps, self.gradients, self.key, self.grad_sq
-        updated = _advance(
-            t, cost, *current, self.lr_scale, self.decay, self.radius, self.delta, self.start_time
-        )
-        self.center, self.eps, self.gradients, self.key, self.grad_sq = (
-            jnp.where(t >= 0, new, old) for new, old in zip(updated, current)
-        )
-        self.M = jnp.where(t >= 0, self.center + self.delta * self.eps[-1], self.M)
+        if t < 0:
+            return
+        # Delayed bandit feedback. Normalize the estimate leaving the queue.
+        H = self.H
+        self.gradients = np.roll(self.gradients, -1, axis=0)
+        self.gradients[-1] = 0
+        if t >= H:
+            estimate = self.center.size / self.delta * np.asarray(cost).item()
+            self.gradients[-1] = estimate * self.eps.sum(axis=0)
+        gradient = self.gradients[0]
+        if self.decay is None:
+            rate, self.grad_sq = step_size(gradient, self.grad_sq, self.lr_scale, None, t)
+        else:
+            rate = self.lr_scale / ((self.start_time + t + 1)**.75 if self.decay else 1)
+        center = self.center - rate * gradient
+        limit = self.radius - self.delta
+        self.center = center * (limit / max(limit, np.linalg.norm(center)))
+        self.eps = np.roll(self.eps, -1, axis=0)
+        self.eps[-1] = generate_uniform(center.shape, key=self.key)
+        self.M = self.center + self.delta * self.eps[-1]
 
     def _record(self, state, action):
         self.noise_history = self._next_history(state)
-        self.state = jnp.asarray(state).reshape(-1, 1)
-        self.action = jnp.asarray(action).reshape(-1, 1)
+        self.state = np.asarray(state).reshape(-1, 1)
+        self.action = np.asarray(action).reshape(-1, 1)
         self.t += 1
 
     def update(self, state, action, cost):
@@ -133,13 +117,13 @@ class BPC(Agent):
         self._record(state, action)
 
     def _next_history(self, state):
-        noise = jnp.asarray(state).reshape(-1, 1) - self.A @ self.state - self.B @ self.action
-        return jnp.roll(self.noise_history, -1, axis=0).at[-1].set(noise)
+        noise = np.asarray(state).reshape(-1, 1) - self.A @ self.state - self.B @ self.action
+        return np.concatenate((self.noise_history[1:], noise[None]))
 
     def get_action(self, state):
         return self._action_from_history(state, self._next_history(state))
 
     def _action_from_history(self, state, history):
-        state = jnp.asarray(state)
-        u = -self.K @ state.reshape(-1, 1) + jnp.sum(self.M @ history, axis=0)
+        state = np.asarray(state)
+        u = -self.K @ state.reshape(-1, 1) + np.sum(self.M @ history, axis=0)
         return u.ravel() if state.ndim == 1 else u

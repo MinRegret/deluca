@@ -13,28 +13,28 @@
 # limitations under the License.
 # TODO
 # - interp smh
-import jax.numpy as jnp
+import numpy as np
 
-from deluca.core import JaxObject
+from deluca.core import Object
 
 DEFAULT_PRESSURE_RANGE = (5.0, 35.0)
 DEFAULT_KEYPOINTS = [1e-8, 1.0, 1.5, 3.0]
 
 
-class BreathWaveform(JaxObject):
+class BreathWaveform(Object):
     r"""Waveform generator with shape /‾\_"""
 
     def __init__(self, range=None, keypoints=None):
         self.lo, self.hi = range or DEFAULT_PRESSURE_RANGE
-        self.xp = jnp.asarray([0] + (keypoints or DEFAULT_KEYPOINTS))
-        self.fp = jnp.asarray([self.lo, self.hi, self.hi, self.lo, self.lo])
+        self.xp = np.asarray([0] + (keypoints or DEFAULT_KEYPOINTS))
+        self.fp = np.asarray([self.lo, self.hi, self.hi, self.lo, self.lo])
         self.period = self.xp[-1]
 
     def at(self, t):
-        return jnp.interp(t % self.period, self.xp, self.fp)
+        return np.interp(t % self.period, self.xp, self.fp)
 
     def phase(self, t):
-        return jnp.searchsorted(self.xp, t % self.period, side="right")
+        return np.searchsorted(self.xp, t % self.period, side="right")
 
 
 __all__ = ["BreathWaveform"]

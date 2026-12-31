@@ -24,11 +24,10 @@ permalink: https://perma.cc/6Z2N-PFWC
 """
 import math
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 from gym import spaces
 
+from deluca.core import jacobian
 from deluca.envs.classic._rendering import render_frame
 from deluca.envs.core import Env
 from deluca.utils import Random
@@ -48,58 +47,51 @@ class MountainCar(Env):
         self.action_dim = 1
         self.random = Random(seed)
 
-        self.low_state = np.array([self.min_position, -self.max_speed], dtype=np.float32)
-        self.high_state = np.array([self.max_position, self.max_speed], dtype=np.float32)
+        self.low_state = np.array([self.min_position, -self.max_speed], dtype=np.float64)
+        self.high_state = np.array([self.max_position, self.max_speed], dtype=np.float64)
 
         self.action_space = spaces.Box(
-            low=self.min_action, high=self.max_action, shape=(1,), dtype=np.float32
+            low=self.min_action, high=self.max_action, shape=(1,), dtype=np.float64
         )
         self.observation_space = spaces.Box(
-            low=self.low_state, high=self.high_state, dtype=np.float32
+            low=self.low_state, high=self.high_state, dtype=np.float64
         )
         self.nsamples = 0
         self.viewer = None
 
         def _dynamics(state, action):
-            action = jnp.asarray(action).reshape(())
+            action = np.asarray(action).reshape(())
             position = state[0]
             velocity = state[1]
 
-            force = jnp.minimum(jnp.maximum(action, self.min_action), self.max_action)
+            force = np.minimum(np.maximum(action, self.min_action), self.max_action)
 
-            velocity += force * self.power - 0.0025 * jnp.cos(3 * position)
-            velocity = jnp.clip(velocity, -self.max_speed, self.max_speed)
+            velocity += force * self.power - 0.0025 * np.cos(3 * position)
+            velocity = np.clip(velocity, -self.max_speed, self.max_speed)
 
             position += velocity
-            position = jnp.clip(position, self.min_position, self.max_position)
+            position = np.clip(position, self.min_position, self.max_position)
             reset_velocity = (position == self.min_position) & (velocity < 0)
-            velocity = jnp.where(reset_velocity, 0.0, velocity)
-            return jnp.reshape(jnp.array([position, velocity]), (2,))
+            velocity = np.where(reset_velocity, 0.0, velocity)
+            return np.reshape(np.array([position, velocity]), (2,))
 
-        @jax.jit
         def c(x, u):
             # The goal bonus belongs to the transition that reaches the goal.
             position, velocity = _dynamics(x, u)
             done = (position >= self.goal_position) & (velocity >= self.goal_velocity)
-            return -100.0 * done + 0.1 * jnp.sum(jnp.square(u))
+            return -100.0 * done + 0.1 * np.sum(np.square(u))
 
         self.reward_fn = lambda x, u: -c(x, u)
-        self.dynamics = _dynamics
-        self.f, self.f_x, self.f_u = (
-                _dynamics,
-                jax.jacfwd(_dynamics, argnums=0),
-                jax.jacfwd(_dynamics, argnums=1),
-            )
-        self.c, self.c_x, self.c_u, self.c_xx, self.c_uu = (
-                c,
-                jax.grad(c, argnums=0),
-                jax.grad(c, argnums=1),
-                jax.hessian(c, argnums=0),
-                jax.hessian(c, argnums=1),
-            )
+        self.f = self.dynamics = _dynamics
+        self.f_x = lambda x, u: jacobian(lambda z: _dynamics(z, u), x)
+        self.f_u = lambda x, u: jacobian(lambda v: _dynamics(x, v), u)
 
-        for name in ("f_x", "f_u", "c_x", "c_u", "c_xx", "c_uu"):
-            setattr(self, name, jax.jit(getattr(self, name)))
+        # The discrete goal bonus is locally constant away from the threshold.
+        self.c = c
+        self.c_x = lambda x, u: np.zeros_like(x)
+        self.c_u = lambda x, u: 0.2 * np.asarray(u)
+        self.c_xx = lambda x, u: np.zeros((2, 2))
+        self.c_uu = lambda x, u: 0.2 * np.ones(np.shape(u) * 2)
 
         self.reset()
 
@@ -111,13 +103,11 @@ class MountainCar(Env):
         return self.state, reward, done, {}
 
     def reset(self):
-        self.state = jnp.array(
-            [jax.random.uniform(self.random.generate_key(), minval=-0.6, maxval=-0.4), 0]
-        )
+        self.state = np.array([self.random.rng.uniform(-0.6, -0.4), 0.0])
         return self.state
 
     def _height(self, xs):
-        return jnp.sin(3 * xs) * 0.45 + 0.55
+        return np.sin(3 * xs) * 0.45 + 0.55
 
     def render(self, mode="human"):
         def draw(ax, state):

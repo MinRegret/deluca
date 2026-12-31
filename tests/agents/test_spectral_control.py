@@ -1,7 +1,7 @@
 """Independent convolution and rollout checks for the spectral controllers."""
 
-import jax
-import jax.numpy as jnp
+from copy import deepcopy
+
 import numpy as np
 import pytest
 
@@ -9,7 +9,7 @@ from deluca.agents import DSC, OSC
 
 
 def test_control_filters_are_scaled_leading_eigenvectors():
-    one = jnp.eye(1)
+    one = np.eye(1)
     osc = OSC(one / 2, one, m=5, h=3, gamma=.2)
     dsc = DSC(one / 2, one, m=5, h=3, learning_m=3, learning_h=2, gamma=.2)
     for bank, m, h in [(osc.filters, 5, 3), (dsc.filters, 6, 3), (dsc.learning_filters, 3, 2)]:
@@ -102,41 +102,43 @@ def test_update_matches_direct_counterfactual_rollout(cls, replay):
 def test_default_adagrad_norm_on_isolated_impulses(cls, scale):
     # With A=B=0 and c(y,u)=yu, the gradient is y times the feature
     # vector. Two isolated impulses of amplitude 1 and 2 give g and 4g.
-    zero = jnp.zeros((1, 1))
+    zero = np.zeros((1, 1))
     agent = cls(zero, zero, m=1, h=1, cost_fn=lambda y, u: (y * u).sum())
     for y in [0., 1., 0., 0.]:
-        agent(jnp.array([y]))
+        agent(np.array([y]))
     first = agent.M
     np.testing.assert_allclose(np.linalg.norm(first), scale, atol=1e-8)
-    agent(jnp.array([2.]))
+    agent(np.array([2.]))
     np.testing.assert_allclose(agent.M, first * (1 + 4 / np.sqrt(17)), atol=1e-8)
 
 
 @pytest.mark.parametrize("cls", [OSC, DSC])
-def test_jitted_scan_matches_eager_updates_and_projects(cls):
+def test_chunked_rollout_matches_uninterrupted_updates_and_projects(cls):
     def controller():
-        return cls(.5 * jnp.eye(2), jnp.ones((2, 1)), m=3, h=2, radius=.005)
+        return cls(.5 * np.eye(2), np.ones((2, 1)), m=3, h=2, radius=.005)
 
-    def step(agent, y):
-        u = agent(y)
-        return agent, (u, jnp.linalg.norm(agent.M))
-
-    observations = jnp.arange(16.).reshape(8, 2, 1) / 8
+    observations = np.arange(16.).reshape(8, 2, 1) / 8
     agent = controller()
     expected = [agent(y) for y in observations]
-    scan = jax.jit(lambda policy, ys: jax.lax.scan(step, policy, ys))
-    final, (actions, norms) = scan(controller(), observations)
+    final = controller()
+    actions, norms = [], []
+    for batch in np.array_split(observations, 3):
+        final = deepcopy(final)
+        for y in batch:
+            actions.append(final(y))
+            norms.append(np.linalg.norm(final.M))
+    actions = np.array(actions)
     assert actions.shape == (8, 1, 1)
-    np.testing.assert_allclose(norms.max(), .005, atol=1e-8)
+    np.testing.assert_allclose(max(norms), .005, atol=1e-8)
     np.testing.assert_allclose(actions, expected, atol=1e-6)
     np.testing.assert_allclose(final.M, agent.M, atol=1e-6)
 
 
 @pytest.mark.parametrize("cls", [OSC, DSC])
 def test_cost_revealed_after_action_and_shape_checks(cls):
-    eye = jnp.eye(2)
+    eye = np.eye(2)
     policy = cls(eye / 2, eye, m=2, h=1, decay=False)
-    y = jnp.array([1., 2.])
+    y = np.array([1., 2.])
     u = policy.get_action(y)
     with pytest.raises(ValueError, match="obs must have shape"):
         policy(y[None, :])
@@ -144,25 +146,25 @@ def test_cost_revealed_after_action_and_shape_checks(cls):
         policy.update(y, u[:1])
     assert policy.t == 0
     policy.update(y, u, cost_fn=lambda y, u: u[0, 0])
-    assert jnp.linalg.norm(policy.M[0]) > 0
+    assert np.linalg.norm(policy.M[0]) > 0
     np.testing.assert_array_equal(policy.M[1], 0)
     previous = policy.M
-    policy(y, cost_fn=lambda y, u: jnp.sum(0 * u))
+    policy(y, cost_fn=lambda y, u: np.sum(0 * u))
     np.testing.assert_array_equal(policy.M, previous)
 
 
 @pytest.mark.parametrize("options", [
     dict(h=0), dict(m=0), dict(h=2.5), dict(m=4, h=6), dict(gamma=None),
     dict(gamma=1), dict(gamma=-.1), dict(replay=0), dict(replay=1.5),
-    dict(radius=-1), dict(lr_scale=float("nan")), dict(K=jnp.ones((2, 1))),
+    dict(radius=-1), dict(lr_scale=float("nan")), dict(K=np.ones((2, 1))),
 ])
 def test_invalid_control_parameters(options):
     with pytest.raises(ValueError):
-        OSC(jnp.eye(2), jnp.eye(2), **options)
+        OSC(np.eye(2), np.eye(2), **options)
 
 
 def test_invalid_dsc_dimensions():
-    A, B = jnp.eye(2), jnp.ones((2, 1))
+    A, B = np.eye(2), np.ones((2, 1))
     with pytest.raises(ValueError, match="A must"):
         DSC(B, B)
     with pytest.raises(ValueError, match="B must"):
@@ -177,22 +179,22 @@ def test_invalid_dsc_dimensions():
 
 @pytest.mark.parametrize("cls", [OSC, DSC])
 def test_default_update_is_invariant_to_disturbance_scale(cls):
-    A = jnp.array([[.9, .1], [0., .7]])
-    B = jnp.array([[.3], [.5]])
-    noise = jnp.asarray(np.random.default_rng(13).normal(size=(200, 2)))
-
-    def step(carry, w):
-        agent, x = carry
-        u = agent(x)
-        return (agent, A @ x + B @ u + w), u
+    A = np.array([[.9, .1], [0., .7]])
+    B = np.array([[.3], [.5]])
+    noise = np.random.default_rng(13).normal(size=(200, 2))
 
     def run(scale):
-        initial = cls(A, B), jnp.zeros(2)
-        (agent, _), actions = jax.lax.scan(step, initial, scale * noise)
-        return agent.M, actions
+        agent = cls(A, B)
+        x = np.zeros(2)
+        actions = []
+        for w in scale * noise:
+            u = agent(x)
+            actions.append(u)
+            x = A @ x + B @ u + w
+        return agent.M, np.array(actions)
 
     M, u = run(1.)
     scaled_M, scaled_u = run(10.)
-    assert jnp.isfinite(scaled_u).all() and jnp.linalg.norm(u) > 0
+    assert np.isfinite(scaled_u).all() and np.linalg.norm(u) > 0
     np.testing.assert_allclose(scaled_u / 10, u, atol=1e-5)
     np.testing.assert_allclose(scaled_M, M, atol=1e-5)

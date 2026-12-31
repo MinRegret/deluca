@@ -11,8 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import jax
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.envs.lung import BreathWaveform
 from deluca.envs.lung.core import Lung
@@ -41,7 +40,7 @@ class DelayLung(Lung):
         self.R_lung = R_lung
         self.min_volume = min_volume
         self.waveform = waveform or BreathWaveform()
-        self.r0 = (3 * self.min_volume / (4 * jnp.pi)) ** (1 / 3)
+        self.r0 = (3 * self.min_volume / (4 * np.pi)) ** (1 / 3)
 
         self.reset()
 
@@ -51,8 +50,8 @@ class DelayLung(Lung):
         self.pressure = 0.0
         self.time = 0.0
         self.target = self.waveform.at(self.time)
-        self.in_history = jnp.zeros(max(1, self.delay))
-        self.out_history = jnp.zeros(max(1, self.delay))
+        self.in_history = np.zeros(max(1, self.delay))
+        self.out_history = np.zeros(max(1, self.delay))
 
         self.state = {'volume': self.volume,
                       'pressure': self.pressure,
@@ -75,37 +74,34 @@ class DelayLung(Lung):
         """
         flow = state["pressure"] / self.R_lung
         volume = state["volume"] + flow * self.dt
-        volume = jnp.maximum(volume, self.min_volume)
+        volume = np.maximum(volume, self.min_volume)
 
-        r = (3.0 * volume / (4.0 * jnp.pi)) ** (1.0 / 3.0)
+        r = (3.0 * volume / (4.0 * np.pi)) ** (1.0 / 3.0)
         lung_pressure = self.C_lung * (1 - (self.r0 / r) ** 6) / (self.r0 ** 2 * r)
 
         # Read the oldest sample before inserting the current command.
         u_in, u_out = action
-        pipe_impulse = self.control_gain * jnp.where(
-            self.delay == 0, jnp.maximum(u_in, 0.0), self.in_history[-1]
-        )
-        peep = jnp.where(self.delay == 0, u_out, self.out_history[-1])
+        inlet = max(u_in, 0.0) if self.delay == 0 else self.in_history[-1]
+        peep = u_out if self.delay == 0 else self.out_history[-1]
+        pipe_impulse = self.control_gain * inlet
 
         pipe_pressure = self.inertia * state["pipe_pressure"] + pipe_impulse
-        pressure = jnp.maximum(0, pipe_pressure - lung_pressure)
+        pressure = np.maximum(0, pipe_pressure - lung_pressure)
 
-        pipe_pressure = jax.lax.cond(peep > 0,
-                                     lambda x: x * 0.995,
-                                     lambda x: x,
-                                     pipe_pressure)
+        if peep > 0:
+            pipe_pressure *= 0.995
 
         return {'volume': volume, 'pressure': pressure, 'pipe_pressure': pipe_pressure}
 
     def step(self, action):
         u_in, u_out = action
-        reward = -jnp.abs(self.target - self.state["pressure"])
+        reward = -np.abs(self.target - self.state["pressure"])
         self.state = self.dynamics(self.state, action)
-        u_in = jnp.maximum(u_in, 0.0)
-        self.in_history = jnp.roll(self.in_history, shift=1)
-        self.in_history = self.in_history.at[0].set(u_in)
-        self.out_history = jnp.roll(self.out_history, shift=1)
-        self.out_history = self.out_history.at[0].set(u_out)
+        u_in = np.maximum(u_in, 0.0)
+        self.in_history = np.roll(self.in_history, shift=1)
+        self.in_history[0] = u_in
+        self.out_history = np.roll(self.out_history, shift=1)
+        self.out_history[0] = u_out
 
         self.time += self.dt
         self.target = self.waveform.at(self.time)

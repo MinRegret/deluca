@@ -1,6 +1,5 @@
 """Compare Adaptive weight updates on the switching example in Adaptive Test.ipynb."""
 
-import jax.numpy as jnp
 import numpy as np
 
 from deluca.agents import Adaptive, GPC
@@ -13,10 +12,10 @@ class PreviousAdaptive(Adaptive):
 
 def evaluate(cls, noise):
     """Report mean realized cost and rounds with a tie among all experts after the switch."""
-    before = jnp.array([[1., .5], [0., 1.]]), jnp.array([[0.], [1.2]])
-    after = jnp.array([[1., 1.5], [0., 1.]]), jnp.array([[0.], [.9]])
+    before = np.array([[1., .5], [0., 1.]]), np.array([[0.], [1.2]])
+    after = np.array([[1., 1.5], [0., 1.]]), np.array([[0.], [.9]])
     policy = cls(len(noise), GPC, *before)
-    x = jnp.zeros((2, 1))
+    x = np.zeros((2, 1))
     costs, ties = [], 0
     for t, w in enumerate(noise):
         switched = t >= len(noise) // 2
@@ -26,7 +25,7 @@ def evaluate(cls, noise):
             ties += 1
         u = policy(x, A, B)
         if switched:
-            costs.append(float(jnp.sum(x**2) + jnp.sum(u**2)))
+            costs.append(float(np.sum(x**2) + np.sum(u**2)))
         x = A @ x + B @ u + w
     if not np.isfinite(costs).all():
         raise FloatingPointError(f"Nonfinite cost for {cls.__name__}")

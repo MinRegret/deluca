@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """deluca.agents._lqr"""
-import jax.numpy as jnp
 import numpy as np
 from scipy.linalg import solve_discrete_are as dare
 
@@ -24,15 +23,15 @@ class LQR(Agent):
     """
 
     def __init__(
-        self, A: jnp.ndarray, B: jnp.ndarray, Q: jnp.ndarray = None, R: jnp.ndarray = None
+        self, A: np.ndarray, B: np.ndarray, Q: np.ndarray = None, R: np.ndarray = None
     ) -> None:
         """
         Description: Initialize the infinite-time horizon LQR.
         Args:
-            A (jnp.ndarray): system dynamics
-            B (jnp.ndarray): system dynamics
-            Q (jnp.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
-            R (jnp.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
+            A (np.ndarray): system dynamics
+            B (np.ndarray): system dynamics
+            Q (np.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
+            R (np.ndarray): cost matrices (i.e. cost = x^TQx + u^TRu)
 
         Returns:
             None
@@ -46,14 +45,13 @@ class LQR(Agent):
         if R is None:
             R = np.eye(action_size)
 
-        # Compute in the DARE solver’s precision, even with JAX x64 disabled.
-        A, B, Q, R = (np.asarray(v, dtype=float) for v in (A, B, Q, R))
+            A, B, Q, R = (np.asarray(v, dtype=float) for v in (A, B, Q, R))
         X = dare(A, B, Q, R)
 
         # compute LQR gain
-        self.K = jnp.asarray(np.linalg.solve(B.T @ X @ B + R, B.T @ X @ A))
+        self.K = np.asarray(np.linalg.solve(B.T @ X @ B + R, B.T @ X @ A))
 
-    def __call__(self, state) -> jnp.ndarray:
+    def __call__(self, state) -> np.ndarray:
         """
         Description: Return the action based on current state and internal parameters.
 
@@ -61,6 +59,6 @@ class LQR(Agent):
             state (float/numpy.ndarray): current state
 
         Returns:
-           jnp.ndarray: action to take
+           np.ndarray: action to take
         """
         return -self.K @ state

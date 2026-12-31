@@ -2,34 +2,34 @@
 
 import argparse
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 from scipy.signal import lfilter
 
-from deluca.agents import DRC, DSC, GPC, LQR, OSC, SpectralFiltering, Zero
+from deluca.agents import DRC, DSC, GPC, LQR, OSC, Zero
+from deluca.predictors import SpectralFiltering
 
 
-@jax.jit
-@jax.vmap
 def prediction_losses(inputs):
     """Predict the difference of two modes driven by the same scalar input."""
-    def step(carry, x):
-        learner, direct, state = carry
-        state = jnp.array([.98, .5]) * state + x
-        # The current input cancels in the output. Past inputs reveal the two modes.
-        y = state[:1] - state[1:]
-        # Both update methods return predictions made before seeing y.
-        prediction = learner.update(x, y)
-        short = direct.update(x, y)
-        return (learner, direct, state), (y[0], prediction[0], short[0])
+    modes = np.array([.98, .5])
+    y = np.empty(inputs.shape[:2])
+    predicted, short = np.empty_like(y), np.empty_like(y)
+    for i, stream in enumerate(inputs):
+        learner = SpectralFiltering(1, 1)
+        # Same optimizer and direct terms x[t], x[t-1], y[t-1].
+        direct = SpectralFiltering(1, 1)
+        direct.filters = np.zeros_like(direct.filters)
+        state = np.zeros(2)
+        for t, x in enumerate(stream):
+            state = modes * state + x
+            target = state[:1] - state[1:]  # The current input cancels.
+            y[i, t] = target[0]
+            # Both updates return predictions made before observing the target.
+            predicted[i, t] = learner.update(x, target)[0]
+            short[i, t] = direct.update(x, target)[0]
 
-    # Keep the same optimizer and direct terms x[t], x[t-1], y[t-1].
-    direct = SpectralFiltering(1, 1)
-    direct.filters = jnp.zeros_like(direct.filters)
-    initial = SpectralFiltering(1, 1), direct, jnp.zeros(2)
-    _, (y, predicted, short) = jax.lax.scan(step, initial, inputs)
-    last = jnp.concatenate([jnp.zeros(1), y[:-1]])
+    last = np.zeros_like(y)
+    last[:, 1:] = y[:, :-1]
     return {
         "Zero": y**2,
         "Persistence": (y - last)**2,
@@ -38,42 +38,50 @@ def prediction_losses(inputs):
     }
 
 
-@jax.jit
-@jax.vmap
-def control_costs(A, B, K, noise):
-    """Use identical disturbances, but simulate each policy's own trajectory.
+def _plant_costs(A, B, K, noise):
+    """Simulate a fresh trajectory for every policy on this plant.
 
     OSC and DSC retain exact state sensitivities. GPC and DRC replay 96
     transitions to limit truncation effects on these plants (.9**96 < .00005).
     """
     def run(C, agent):
-        def step(carry, w):
-            policy, x = carry
+        costs = np.empty(len(noise))
+        x = np.zeros(A.shape[0])
+        for t, w in enumerate(noise):
             y = C @ x
-            # K is the full-state LQR gain computed outside the JAX transform.
-            u = -K @ x if policy is None else policy(y)
-            return (policy, A @ x + B @ u + w), y @ y + u @ u
-
-        return jax.lax.scan(step, (agent, jnp.zeros(A.shape[0])), noise)[1]
+            u = agent(y)
+            costs[t] = y @ y + u @ u
+            x = A @ x + B @ u + w
+        return costs
 
     def output_feedback(C):
         # Both span lags 0..24. DSC learns 4 x 4 blocks versus DRC's 25.
         drc = DRC(A, B, C=C, m=25, h=96)
-        drc.M = jnp.zeros_like(drc.M)  # Match DSC's zero initialization.
+        drc.M = np.zeros_like(drc.M)  # Match DSC's zero initialization.
         return {
             "Zero": run(C, Zero((B.shape[1],))),
             "DRC": run(C, drc),
             "DSC": run(C, DSC(A, B, C=C, m=12, h=3)),
         }
 
-    identity = jnp.eye(A.shape[0])
+    identity = np.eye(A.shape[0])
     full = output_feedback(identity)
-    full["LQR"] = run(identity, None)
+    full["LQR"] = run(identity, lambda x: -K @ x)
     # OSC fits 4 blocks over the same 24 disturbances as GPC's 24 blocks.
-    for suffix, gain in [("", jnp.zeros_like(K)), (" + LQR", K)]:
+    for suffix, gain in [("", np.zeros_like(K)), (" + LQR", K)]:
         full["GPC" + suffix] = run(identity, GPC(A, B, K=gain, H=24, HH=96, radius=1.))
         full["OSC" + suffix] = run(identity, OSC(A, B, K=gain, m=24, h=4))
     return full, output_feedback(identity[:3])
+
+
+def control_costs(A, B, K, noise):
+    """Stack per-plant loss traces by method, keeping observations separate."""
+    def stack(rows):
+        return {name: np.stack([row[name] for row in rows]) for name in rows[0]}
+
+    pairs = [_plant_costs(a, b, gain, w) for a, b, gain, w in zip(A, B, K, noise, strict=True)]
+    full, partial = zip(*pairs)
+    return stack(full), stack(partial)
 
 
 def experiments(seeds=range(16), horizon=1000):
@@ -91,14 +99,14 @@ def experiments(seeds=range(16), horizon=1000):
         A = (Q * np.linspace(.2, .9, 6)) @ Q.T
         B = rng.normal(size=(6, 2)) / np.sqrt(6)
         rows.append((A, B, rng.normal(size=(horizon, 6)), rng.normal(size=(horizon, 1))))
-    A, B, white, inputs = [np.stack(v).astype(np.float32) for v in zip(*rows)]
+    A, B, white, inputs = [np.stack(v) for v in zip(*rows)]
     K = np.stack([LQR(a, b).K for a, b in zip(A, B)])
 
     # A stationary AR(1) process with the same innovations and unit marginal variance.
     rho = .9
     correlated = white.copy()
     correlated[:, 1:] *= np.sqrt(1 - rho**2)
-    correlated = lfilter([1], [1, -rho], correlated, axis=1).astype(np.float32)
+    correlated = lfilter([1], [1, -rho], correlated, axis=1)
 
     results = {"Prediction": prediction_losses(inputs)}
     for name, noise in [("white", white), ("correlated", correlated)]:

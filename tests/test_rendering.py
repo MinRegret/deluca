@@ -1,6 +1,5 @@
 """Classic simulations render without OpenGL or a display."""
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -10,9 +9,9 @@ from deluca.envs import Acrobot, CartPole, MountainCar, Pendulum, PlanarQuadroto
 @pytest.mark.parametrize("model, size, action", [
     (Acrobot, (500, 500), 1),
     (CartPole, (400, 600), 1),
-    (MountainCar, (400, 600), jnp.array([0.1])),
-    (Pendulum, (500, 500), jnp.array([0.1])),
-    (PlanarQuadrotor, (1000, 1000), jnp.array([0.5, 0.5])),
+    (MountainCar, (400, 600), np.array([0.1])),
+    (Pendulum, (500, 500), np.array([0.1])),
+    (PlanarQuadrotor, (1000, 1000), np.array([0.5, 0.5])),
 ])
 def test_classic_rendering(model, size, action):
     env = model()
@@ -24,10 +23,11 @@ def test_classic_rendering(model, size, action):
     assert frame.min() < frame.max()
     np.testing.assert_array_equal(env.state, start)
 
-    # Drawing must not interfere with later JAX-compiled transitions.
+    # Drawing must not interfere with later transitions.
     assert "viewer" not in env.attrs
     env.step(action)
-    env.state = start.at[0].add(-0.25)
+    env.state = start.copy()
+    env.state[0] -= 0.25
     second = env.render(mode="rgb_array")
     assert not np.array_equal(frame, second)
     assert not np.shares_memory(frame, second)

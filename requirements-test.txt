@@ -1,6 +1,4 @@
 # CPU environment used to test the archive on Linux with Python 3.12.
-jax[cpu]==0.4.38
-jaxlib==0.4.38
 numpy==1.26.4
 scipy==1.13.1
 gym==0.26.2

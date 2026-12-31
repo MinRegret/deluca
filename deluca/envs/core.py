@@ -14,10 +14,9 @@
 import inspect
 import logging
 
-import jax
-import jax.numpy as jnp
+import numpy as np
 
-from deluca.core import JaxObject
+from deluca.core import Object, hessian, jacobian
 
 try:
     from gym import Env as _GymEnv
@@ -34,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def default_reward(state, action):
-    return -(jnp.sum(jnp.square(state)) + jnp.sum(jnp.square(action)))
+    return -(np.sum(np.square(state)) + np.sum(np.square(action)))
 
 
 def _check_gym(name):
@@ -52,7 +51,7 @@ def make_env(cls, *args, **kwargs):
     return EnvRegistry[cls](*args, **kwargs)
 
 
-class Env(JaxObject, _GymEnv):
+class Env(Object, _GymEnv):
     reward_range = (-float("inf"), float("inf"))
     action_space = None
     observation_space = None
@@ -90,7 +89,7 @@ class Env(JaxObject, _GymEnv):
         return self.state
 
     def reset(self):
-        logger.warn(f"`reset` for agent `{self.name}` not implemented")
+        logger.warning(f"`reset` for agent `{self.name}` not implemented")
 
     def dynamics(self, state, action):
         return state
@@ -114,10 +113,25 @@ class Env(JaxObject, _GymEnv):
         return self.observation, reward, False, {}
 
     def jacobian(self, func, state, action):
-        return jax.jacrev(func, argnums=(0, 1))(state, action)
+        """Return the state and action derivatives, with any output axes first."""
+        return (
+            jacobian(lambda x: func(x, action), state),
+            jacobian(lambda u: func(state, u), action),
+        )
 
     def hessian(self, func, state, action):
-        return jax.hessian(func, argnums=(0, 1))(state, action)
+        """Return ((Hxx, Hxu), (Hux, Huu)) for a smooth function of x and u."""
+        x, u = np.asarray(state), np.asarray(action)
+
+        def joint(z):
+            return func(z[:x.size].reshape(x.shape), z[x.size:].reshape(u.shape))
+
+        H = hessian(joint, np.concatenate((x.ravel(), u.ravel())))
+        parts = [(slice(None, x.size), x.shape), (slice(x.size, None), u.shape)]
+        return tuple(
+            tuple(H[..., i, j].reshape(H.shape[:-2] + si + sj) for j, sj in parts)
+            for i, si in parts
+        )
 
     def close(self):
         if getattr(self, "viewer", None):

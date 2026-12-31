@@ -14,8 +14,9 @@
 """deluca.agents._deep"""
 from numbers import Real
 
-import jax
-import jax.numpy as jnp
+import numpy as np
+
+from scipy.special import softmax
 
 from deluca.agents.core import Agent
 from deluca.utils import Random
@@ -48,9 +49,8 @@ class Deep(Agent):
         Returns:
             None
         """
-        # Create gym and seed numpy
         self.env_state_size = int(env_state_size)
-        self.action_space = jnp.asarray(action_space)
+        self.action_space = np.asarray(action_space)
         self.max_episode_length = max_episode_length
         self.lr = learning_rate
         self.gamma = gamma
@@ -69,63 +69,51 @@ class Deep(Agent):
             None
         """
         # Init weight
-        self.W = jax.random.uniform(
-            self.random.generate_key(),
-            shape=(self.env_state_size, len(self.action_space)),
-            minval=0,
-            maxval=1,
-        )
-
-        # Keep stats for final print of graph
-        self.episode_rewards = []
-
+        self.W = self.random.rng.uniform(size=(self.env_state_size, len(self.action_space)))
         self.current_episode_length = 0
         self.current_episode_reward = 0
-        self.episode_rewards = jnp.zeros(self.max_episode_length)
-        self.episode_grads = jnp.zeros((self.max_episode_length, self.W.shape[0], self.W.shape[1]))
+        self.episode_rewards = np.zeros(self.max_episode_length)
+        self.episode_grads = np.zeros((self.max_episode_length, self.W.shape[0], self.W.shape[1]))
 
-        # dummy values for attrs, needed to inform scan of traced shapes
-        self.state = jnp.zeros((self.env_state_size,))
+        self.state = np.zeros((self.env_state_size,))
         self.action_index = 0
         self.action = self.action_space[0]
-        ones = jnp.ones((len(self.action_space),))
-        self.probs = ones * 1/jnp.sum(ones)
+        ones = np.ones((len(self.action_space),))
+        self.probs = ones * 1/np.sum(ones)
 
-    def policy(self, state: jnp.ndarray, w: jnp.ndarray) -> jnp.ndarray:
+    def policy(self, state: np.ndarray, w: np.ndarray) -> np.ndarray:
         """
         Description: Policy that maps state to action parameterized by w
 
         Args:
-            state (jnp.ndarray):
-            w (jnp.ndarray):
+            state (np.ndarray):
+            w (np.ndarray):
         """
-        return jax.nn.softmax(jnp.dot(state, w))
+        return softmax(np.dot(state, w))
 
-    def softmax_grad(self, softmax: jnp.ndarray) -> jnp.ndarray:
+    def softmax_grad(self, softmax: np.ndarray) -> np.ndarray:
         """
         Description: Vectorized softmax Jacobian
 
         Args:
-            softmax (jnp.ndarray)
+            softmax (np.ndarray)
         """
         s = softmax.reshape(-1, 1)
-        return jnp.diagflat(s) - jnp.dot(s, s.T)
+        return np.diagflat(s) - np.dot(s, s.T)
 
-    def __call__(self, state: jnp.ndarray):
+    def __call__(self, state: np.ndarray):
         """
         Description: provide an action given a state
 
         Args:
-            state (jnp.ndarray):
+            state (np.ndarray):
 
         Returns:
-            jnp.ndarray: action to take
+            np.ndarray: action to take
         """
         self.state = state
         self.probs = self.policy(state, self.W)
-        self.action_index = jax.random.choice(
-            self.random.generate_key(), a=len(self.action_space), p=self.probs
-        )
+        self.action_index = self.random.rng.choice(len(self.action_space), p=self.probs)
         self.action = self.action_space[self.action_index]
         return self.action
 
@@ -140,11 +128,11 @@ class Deep(Agent):
             None
         """
         # The score is indexed by category, even for labels such as [-1, 1].
-        dlog = jax.nn.one_hot(self.action_index, len(self.action_space)) - self.probs
+        dlog = np.eye(len(self.action_space))[self.action_index] - self.probs
         grad = self.state.reshape(-1, 1) @ dlog.reshape(1, -1)
 
-        self.episode_rewards = self.episode_rewards.at[self.current_episode_length].set(reward)
-        self.episode_grads = self.episode_grads.at[self.current_episode_length].set(grad)
+        self.episode_rewards[self.current_episode_length] = reward
+        self.episode_grads[self.current_episode_length] = grad
         self.current_episode_length += 1
 
     def update(self) -> None:

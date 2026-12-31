@@ -15,7 +15,7 @@
 from numbers import Real
 from typing import Sequence
 
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.agents.core import Agent
 
@@ -57,24 +57,24 @@ class PID(Agent):
         self.RC = RC
         self.dt = dt
 
-    def __call__(self, state: jnp.ndarray) -> jnp.ndarray:
+    def __call__(self, state: np.ndarray) -> np.ndarray:
         """
         Description: provide an action given a state
 
         Args:
-            state (jnp.ndarray): the error PID must compensate for
+            state (np.ndarray): the error PID must compensate for
 
         Returns:
-            jnp.ndarray: action to take
+            np.ndarray: action to take
         """
         decay = self.dt / (self.dt + self.RC)
 
         # Retain the historical filtered signal and filtered difference for
         # RC > 0. RC = 0 uses the discrete integral and backward derivative.
-        self.I = jnp.where(
+        self.I = np.where(
             self.RC > 0, self.I + decay * (state - self.I), self.I + self.dt * state
         )
-        self.D = jnp.where(
+        self.D = np.where(
             self.RC > 0, self.D + decay * (state - self.P - self.D), (state - self.P) / self.dt
         )
         self.P = state

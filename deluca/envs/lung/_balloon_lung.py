@@ -11,8 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import jax
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.envs.lung import BreathWaveform
 from deluca.envs.lung.core import Lung
@@ -20,8 +19,8 @@ from deluca.envs.lung.core import Lung
 
 def PropValve(x):
     y = 3.0 * x
-    flow_new = 1.0 * (jnp.tanh(0.03 * (y - 130)) + 1.0)
-    flow_new = jnp.clip(flow_new, 0.0, 1.72)
+    flow_new = 1.0 * (np.tanh(0.03 * (y - 130)) + 1.0)
+    flow_new = np.clip(flow_new, 0.0, 1.72)
     return flow_new
 
 
@@ -67,7 +66,7 @@ class BalloonLung(Lung):
 
         self.waveform = waveform or BreathWaveform()
 
-        self.r0 = (3.0 * self.min_volume / (4.0 * jnp.pi)) ** (1.0 / 3.0)
+        self.r0 = (3.0 * self.min_volume / (4.0 * np.pi)) ** (1.0 / 3.0)
 
         # reset states
         self.reset()
@@ -95,23 +94,15 @@ class BalloonLung(Lung):
         volume, pressure = state['volume'], state['pressure']
         u_in, u_out = action
 
-        flow = jnp.clip(PropValve(u_in) * self.R, 0.0, 2.0)
-        flow -= jax.lax.cond(
-            pressure > self.peep_valve,
-            lambda x: jnp.clip(Solenoid(u_out), 0.0, 2.0) * 0.05 * pressure,
-            lambda x: 0.0,
-            flow,
-        )
+        flow = np.clip(PropValve(u_in) * self.R, 0.0, 2.0)
+        if pressure > self.peep_valve and Solenoid(u_out):
+            flow -= 0.05 * pressure
 
-        volume += flow * self.dt
-        volume += jax.lax.cond(
-            self.leak,
-            lambda x: (self.dt / (5.0 + self.dt) * (self.min_volume - volume)),
-            lambda x: 0.0,
-            0.0,
-        )
+        volume = volume + flow * self.dt
+        if self.leak:
+            volume += self.dt / (5.0 + self.dt) * (self.min_volume - volume)
 
-        r = (3.0 * volume / (4.0 * jnp.pi)) ** (1.0 / 3.0)
+        r = (3.0 * volume / (4.0 * np.pi)) ** (1.0 / 3.0)
         pressure = self.P0 + self.PC * (1.0 - (self.r0 / r) ** 6.0) / (self.r0 ** 2.0 * r)
         # pressure = flow * self.R + volume / self.C + self.peep_valve
 
@@ -119,7 +110,7 @@ class BalloonLung(Lung):
 
     def step(self, action):
         self.target = self.waveform.at(self.time)
-        reward = -jnp.abs(self.target - self.state['pressure'])
+        reward = -np.abs(self.target - self.state['pressure'])
         self.state = self.dynamics(self.state, action)
 
         self.time += self.dt

@@ -15,7 +15,6 @@
 import time
 from numbers import Integral
 
-import jax.numpy as jnp
 import numpy as np
 
 from deluca.agents.core import Agent
@@ -70,7 +69,7 @@ def LQR(F, C):
         V_x = Q_x + Q_ux.T @ k[h] + K[h].T @ (Q_u + Q_uu @ k[h])
         V_xx = Q_xx + Q_ux.T @ K[h] + K[h].T @ (Q_ux + Q_uu @ K[h])
         V_xx = (V_xx + V_xx.T) / 2
-    return jnp.asarray(k), jnp.asarray(K)
+    return np.asarray(k), np.asarray(K)
 
 
 def rollout(
@@ -113,7 +112,7 @@ class ILQRInner:
 
     def train(self, T):
         self.log = []
-        U = jnp.zeros((self.env.H, self.env.action_dim))
+        U = np.zeros((self.env.H, self.env.action_dim))
         _, U, _, _, _ = iLQR_loop(self.env, U, T, self.log)
         return U
 
@@ -125,7 +124,7 @@ class ILQR(Agent):
         self.reset()
 
     def train(self, sim, train_steps):
-        self.U = jnp.asarray(ILQRInner(sim).train(train_steps))
+        self.U = np.asarray(ILQRInner(sim).train(train_steps))
         self.reset()
 
     def reset(self):

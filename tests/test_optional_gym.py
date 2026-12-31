@@ -55,3 +55,4 @@ def test_gym_registry_and_spaces():
         assert isinstance(env, cls)
         assert isinstance(env.action_space, gym.spaces.Space)
         assert isinstance(env.observation_space, gym.spaces.Space)
+        assert env.observation_space.contains(env.reset())

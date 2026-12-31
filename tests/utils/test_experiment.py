@@ -12,7 +12,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """deluca/tests/utils/test_experiment.py"""
-import jax
 import numpy as np
 import pytest
 
@@ -28,8 +27,8 @@ def test_experiment(shape, num_args):
     """Test normal experiment behavior"""
     args = [
         (
-            jax.random.uniform(random.generate_key(), shape=shape),
-            jax.random.uniform(random.generate_key(), shape=shape),
+            random.generate_key().uniform(size=shape),
+            random.generate_key().uniform(size=shape),
         )
         for _ in range(num_args)
     ]
@@ -119,3 +118,13 @@ def test_experiment_list_atoms():
         return a
 
     assert 1 == dummy.run()[0]
+
+def test_seeded_streams():
+    rng = Random(31)
+    first = rng.generate_key().normal(size=5)
+    second = rng.generate_key().normal(size=5)
+    assert not np.array_equal(first, second)
+    rng.set_key(31)
+    np.testing.assert_array_equal(first, rng.generate_key().normal(size=5))
+    np.testing.assert_array_equal(second, rng.generate_key().normal(size=5))
+    assert rng.get_key() is rng.rng

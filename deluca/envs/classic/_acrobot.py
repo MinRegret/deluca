@@ -12,13 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """classic Acrobot task"""
-import jax
-import jax.numpy as jnp
 import numpy as np
 from gym import spaces
-from jax.numpy import cos
-from jax.numpy import pi
-from jax.numpy import sin
+from numpy import cos, pi, sin
 
 from deluca.envs.classic._rendering import render_frame
 from deluca.envs.core import Env
@@ -90,50 +86,38 @@ class Acrobot(Env):
     actions_num = 3
 
     def __init__(self, seed=0):
-        high = np.array([1.0, 1.0, 1.0, 1.0, self.MAX_VEL_1, self.MAX_VEL_2], dtype=np.float32)
+        high = np.array([1.0, 1.0, 1.0, 1.0, self.MAX_VEL_1, self.MAX_VEL_2], dtype=np.float64)
         low = -high
         self.random = Random(seed)
-        self.observation_space = spaces.Box(low=low, high=high, dtype=np.float32)
+        self.observation_space = spaces.Box(low=low, high=high, dtype=np.float64)
         self.action_space = spaces.Discrete(3)
 
         self.reset()
 
     def reset(self):
-        self.state = jax.random.uniform(
-            self.random.generate_key(), shape=(4,), minval=-0.1, maxval=0.1
-        )
+        self.state = self.random.rng.uniform(-0.1, 0.1, size=4)
         return self.observation
 
-    @jax.jit
     def dynamics(self, state, action):
 
         # Augment the state with our force action so it can be passed to _dsdt
-        augmented_state = jnp.append(state, action)
+        augmented_state = np.append(state, action)
 
-        new_state = rk4(self._dsdt, augmented_state, [0, self.dt])
-        # only care about final timestep of integration returned by integrator
-        new_state = new_state[-1]
-        new_state = new_state[:4]  # omit action
-        # ODEINT IS TOO SLOW!
-        # ns_continuous = integrate.odeint(self._dsdt, self.s_continuous, [0, self.dt])
-        # self.s_continuous = ns_continuous[-1] # We only care about the state
-        # at the ''final timestep'', self.dt
-
-        new_state = new_state.at[0].set(wrap(new_state[0], -pi, pi))
-        new_state = new_state.at[1].set(wrap(new_state[1], -pi, pi))
-        new_state = new_state.at[2].set(bound(new_state[2], -self.MAX_VEL_1, self.MAX_VEL_1))
-        new_state = new_state.at[3].set(bound(new_state[3], -self.MAX_VEL_2, self.MAX_VEL_2))
+        new_state = rk4(self._dsdt, augmented_state, [0, self.dt])[-1, :4]
+        new_state[0] = wrap(new_state[0], -pi, pi)
+        new_state[1] = wrap(new_state[1], -pi, pi)
+        new_state[2] = bound(new_state[2], -self.MAX_VEL_1, self.MAX_VEL_1)
+        new_state[3] = bound(new_state[3], -self.MAX_VEL_2, self.MAX_VEL_2)
 
         return new_state
 
     def step(self, action):
 
-        torque = jnp.asarray(self.AVAIL_TORQUE)[action]
+        torque = np.asarray(self.AVAIL_TORQUE)[action]
 
         # Add noise to the force action
         if self.torque_noise_max > 0:
-            torque += jax.random.uniform(self.random.generate_key(), minval=-self.torque_noise_max,
-                                         maxval=self.torque_noise_max)
+            torque += self.random.rng.uniform(-self.torque_noise_max, self.torque_noise_max)
 
         self.state = self.dynamics(self.state, torque)
 
@@ -144,7 +128,7 @@ class Acrobot(Env):
 
     @property
     def observation(self):
-        return jnp.array(
+        return np.array(
             [
                 cos(self.state[0]),
                 sin(self.state[0]),
@@ -227,10 +211,10 @@ def wrap(x, m, M):
     if diff == 0:
         return x
 
-    to_subtract = jnp.ceil(jnp.maximum(0, x - M) / diff)
+    to_subtract = np.ceil(np.maximum(0, x - M) / diff)
     x -= to_subtract * diff
 
-    to_add = jnp.ceil(jnp.maximum(0, m - x) / diff)
+    to_add = np.ceil(np.maximum(0, m - x) / diff)
     x += to_add * diff
 
     return x
@@ -248,7 +232,7 @@ def bound(x, m, M=None):
         M = m[1]
         m = m[0]
     # bound x between min (m) and Max (M)
-    return jnp.minimum(jnp.maximum(x, m), M)
+    return np.minimum(np.maximum(x, m), M)
 
 
 def rk4(derivs, y0, t, *args, **kwargs):
@@ -289,11 +273,11 @@ def rk4(derivs, y0, t, *args, **kwargs):
     try:
         Ny = len(y0)
     except TypeError:
-        yout = jnp.zeros((len(t),), dtype=float)
+        yout = np.zeros((len(t),), dtype=float)
     else:
-        yout = jnp.zeros((len(t), Ny), dtype=float)
+        yout = np.zeros((len(t), Ny), dtype=float)
 
-    yout = yout.at[0].set(y0)
+    yout[0] = y0
 
     for i in np.arange(len(t) - 1):
 
@@ -302,10 +286,10 @@ def rk4(derivs, y0, t, *args, **kwargs):
         dt2 = dt / 2.0
         y0 = yout[i]
 
-        k1 = jnp.asarray(derivs(y0, thist, *args, **kwargs))
-        k2 = jnp.asarray(derivs(y0 + dt2 * k1, thist + dt2, *args, **kwargs))
-        k3 = jnp.asarray(derivs(y0 + dt2 * k2, thist + dt2, *args, **kwargs))
-        k4 = jnp.asarray(derivs(y0 + dt * k3, thist + dt, *args, **kwargs))
-        yout = yout.at[i + 1].set(y0 + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4))
+        k1 = np.asarray(derivs(y0, thist, *args, **kwargs))
+        k2 = np.asarray(derivs(y0 + dt2 * k1, thist + dt2, *args, **kwargs))
+        k3 = np.asarray(derivs(y0 + dt2 * k2, thist + dt2, *args, **kwargs))
+        k4 = np.asarray(derivs(y0 + dt * k3, thist + dt, *args, **kwargs))
+        yout[i + 1] = y0 + dt / 6.0 * (k1 + 2 * k2 + 2 * k3 + k4)
 
     return yout

@@ -2,16 +2,15 @@
 from abc import ABC, abstractmethod
 from numbers import Integral
 
-import jax
-import jax.numpy as jnp
+import numpy as np
 
-from deluca.agents._gpc import quad_loss
+from deluca.agents._gpc import quad_loss, stage_gradient
 from deluca.agents._spectral import _vector, check_step, projected_step, spectral_filters
 from deluca.agents.core import Agent
 
 
 def _prepend(value, history):
-    return jnp.concatenate((value[None, :], history[:-1]))
+    return np.concatenate((value[None, :], history[:-1]))
 
 
 class _SpectralController(Agent, ABC):
@@ -25,37 +24,38 @@ class _SpectralController(Agent, ABC):
         if r is not None and (not isinstance(r, Integral) or isinstance(r, bool) or r < 1):
             raise ValueError("replay must be a positive integer or None")
         self.cost_fn = self.cost_fn or quad_loss
-        self.A, self.B = jnp.asarray(A, dtype=float), jnp.asarray(B, dtype=float)
+        self.A, self.B = np.asarray(A, dtype=float), np.asarray(B, dtype=float)
         if self.A.ndim != 2 or self.A.shape[0] != self.A.shape[1] or not self.A.size:
             raise ValueError("A must be square and nonempty")
         n = self.A.shape[0]
         if self.B.ndim != 2 or self.B.shape[0] != n or not self.B.size:
             raise ValueError("B must have shape (states, actions)")
         d = self.B.shape[1]
-        self.C = jnp.eye(n) if C is None else jnp.asarray(C, dtype=float)
+        self.C = np.eye(n) if C is None else np.asarray(C, dtype=float)
         if self.C.ndim != 2 or self.C.shape[1] != n or not self.C.size:
             raise ValueError("C must have shape (outputs, states)")
         p = self.C.shape[0]
-        self.K = jnp.zeros((d, p)) if K is None else jnp.asarray(K, dtype=float)
+        self.K = np.zeros((d, p)) if K is None else np.asarray(K, dtype=float)
         if self.K.shape != (d, p):
             raise ValueError("K must have shape (actions, outputs)")
         self.F = self.A - self.B @ self.K @ self.C
-        self.z = jnp.zeros(n)
-        self.M = jnp.zeros((d, blocks * p))
-        self.grad_sq = jnp.zeros(())
+        self.z = np.zeros(n)
+        self.M = np.zeros((d, blocks * p))
+        self.grad_sq = np.zeros(())
         self.t = 0
 
         if r is None:
             # S[i,a,k] maps M[a,k] to its contribution to state i. The
             # recurrence stores the entire past's effect in constant space.
-            self.S = jnp.zeros((n, d, blocks * p))
+            self.S = np.zeros((n, d, blocks * p))
         else:
             # Finite replay uses C F^i B on the most recent corrections.
-            def markov(power, _):
-                return self.F @ power, self.C @ power
-
-            _, self.G = jax.lax.scan(markov, self.B, None, r)
-            self.past = jnp.zeros((r, blocks * p))
+            self.G = np.empty((r, p, d))
+            power = self.B
+            for i in range(r):
+                self.G[i] = self.C @ power
+                power = self.F @ power
+            self.past = np.zeros((r, blocks * p))
 
     @abstractmethod
     def _features(self, natural):
@@ -92,22 +92,24 @@ class _SpectralController(Agent, ABC):
     def _learn(self, y, u, natural, features, history, cost_fn):
         cost = cost_fn or self.cost_fn
 
-        def loss(M):
-            # Hold disturbances fixed, replacing every replayed correction
-            # by M times its original policy-independent features.
-            if self.replay is None:
-                out = natural + self.C @ jnp.einsum("iak,ak->i", self.S, M)
-            else:
-                out = natural + jnp.einsum("ipa,ia->p", self.G, self.past @ M.T)
-            action = M @ features - self.K @ out
-            return cost(out[:, None], action[:, None])
-
-        gradient = jax.grad(loss)(self.M)
+        # Replay one fixed matrix M on the policy-independent feature sequence.
+        if self.replay is None:
+            out = natural + self.C @ np.einsum("iak,ak->i", self.S, self.M)
+        else:
+            out = natural + np.einsum("ipa,ia->p", self.G, self.past @ self.M.T)
+        action = self.M @ features - self.K @ out
+        dy, du = stage_gradient(cost, out[:, None], action[:, None])
+        adjoint = (dy - self.K.T @ du).ravel()
+        gradient = np.outer(du, features)
+        if self.replay is None:
+            gradient += np.einsum("i,iak->ak", self.C.T @ adjoint, self.S)
+        else:
+            gradient += np.einsum("p,ipa,ik->ak", adjoint, self.G, self.past)
         self.M, self.grad_sq = projected_step(
             self.M, gradient, self.grad_sq, self.lr_scale, self.decay, self.t, self.radius
         )
         if self.replay is None:
-            self.S = jnp.einsum("ij,jak->iak", self.F, self.S) + self.B[:, :, None] * features
+            self.S = np.einsum("ij,jak->iak", self.F, self.S) + self.B[:, :, None] * features
         else:
             self.past = _prepend(features, self.past)
         # z is the state difference from baseline-only feedback. Advance
@@ -137,7 +139,7 @@ class OSC(_SpectralController):
         self.filters = spectral_filters(m, h, gamma)
         self._setup(A, B, None, K, h)
         n = self.A.shape[0]
-        self.history = (jnp.zeros(n), jnp.zeros((m, n)))
+        self.history = (np.zeros(n), np.zeros((m, n)))
 
     def _features(self, natural):
         previous, disturbances = self.history
@@ -171,11 +173,11 @@ class DSC(_SpectralController):
         self.learning_filters = spectral_filters(self.learning_m, self.learning_h, gamma)
         self._setup(A, B, C, K, (h + 1) * (self.learning_h + 1))
         p = self.C.shape[0]
-        self.history = (jnp.zeros((m + 1, p)), jnp.zeros((self.learning_m, (h + 1) * p)))
+        self.history = (np.zeros((m + 1, p)), np.zeros((self.learning_m, (h + 1) * p)))
 
     def _features(self, natural):
         observations, lifts = self.history
         observations = _prepend(natural, observations)
-        lift = jnp.concatenate((natural, (self.filters @ observations).ravel()))
-        features = jnp.concatenate((lift, (self.learning_filters @ lifts).ravel()))
+        lift = np.concatenate((natural, (self.filters @ observations).ravel()))
+        features = np.concatenate((lift, (self.learning_filters @ lifts).ravel()))
         return features, (observations, _prepend(lift, lifts))

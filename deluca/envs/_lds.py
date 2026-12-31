@@ -11,7 +11,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import jax
+import numpy as np
 
 from deluca.envs.core import Env
 from deluca.utils import Random
@@ -37,19 +37,19 @@ class LDS(Env):
         self.A = (
             A
             if A is not None
-            else jax.random.normal(self.random.generate_key(), shape=(state_size, state_size))
+            else self.random.rng.normal(size=(state_size, state_size))
         )
 
         self.B = (
             B
             if B is not None
-            else jax.random.normal(self.random.generate_key(), shape=(state_size, action_size))
+            else self.random.rng.normal(size=(state_size, action_size))
         )
 
         self.C = (
             C
             if C is not None
-            else jax.numpy.identity(self.state_size)
+            else np.identity(self.state_size)
         )
 
         if self.C.ndim != 2 or self.C.shape[1] != self.state_size:
@@ -58,20 +58,19 @@ class LDS(Env):
 
     def step(self, action, disturbance=0.0):
         """Apply known input and optional process noise before measuring C x."""
-        u = jax.numpy.asarray(action).reshape(self.B.shape[1], 1)
-        w = jax.numpy.asarray(disturbance).reshape(-1, 1)
+        u = np.asarray(action).reshape(self.B.shape[1], 1)
+        w = np.asarray(disturbance).reshape(-1, 1)
         self.state = self.A @ self.state + self.B @ u + w
         self.obs = self.C @ self.state
         self.t += 1
         return self.obs
 
-    @jax.jit
     def dynamics(self, state, action):
         new_state = self.A @ state + self.B @ action
         return new_state
 
     def reset(self):
         self.t = 0
-        self.state = jax.random.normal(self.random.generate_key(), shape=(self.state_size, 1))
+        self.state = self.random.rng.normal(size=(self.state_size, 1))
         self.obs = self.C @ self.state
         return self.obs

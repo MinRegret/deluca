@@ -14,7 +14,7 @@
 """deluca.agents._zero"""
 from typing import Sequence
 
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.agents.core import Agent
 
@@ -36,23 +36,23 @@ class Zero(Agent):
 
         Notes:
             - The Zero agent cannot, in this implementation, return a scalar
-              that passes jnp.isscalar; we can emulate via Zero(shape=()), whic
-              would return jnp.array(0.0)
+              that passes np.isscalar; we can emulate via Zero(shape=()), whic
+              would return np.array(0.0)
         """
         if not isinstance(shape, Sequence) or not all(isinstance(x, int) for x in shape):
             self.throw(ValueError, "Shape must be a list or tuple of ints")
 
         self.shape = tuple(shape)
-        self.action = jnp.zeros(shape)
+        self.action = np.zeros(shape)
 
-    def __call__(self, state: jnp.ndarray) -> jnp.ndarray:
+    def __call__(self, state: np.ndarray) -> np.ndarray:
         """
         Description: provide an action given a state
 
         Args:
-            state (jnp.ndarray): current state
+            state (np.ndarray): current state
 
         Returns:
-            action (jnp.ndarray): action to take
+            action (np.ndarray): action to take
         """
         return self.action

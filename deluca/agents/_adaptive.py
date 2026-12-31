@@ -15,11 +15,9 @@
 from numbers import Real
 from typing import Callable
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 
-from deluca.agents._gpc import GPC, _action, quad_loss
+from deluca.agents._gpc import GPC, _corrections, quad_loss
 from deluca.agents.core import Agent
 
 
@@ -45,9 +43,9 @@ class Adaptive(Agent):
         self,
         T: int,
         base_controller,
-        A: jnp.ndarray,
-        B: jnp.ndarray,
-        cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
+        A: np.ndarray,
+        B: np.ndarray,
+        cost_fn: Callable[[np.ndarray, np.ndarray], Real] = None,
         HH: int = 10,
         eta: Real = 0.5,
         eps: Real = 1e-6,
@@ -60,10 +58,10 @@ class Adaptive(Agent):
         if not np.isfinite(eta) or eta < 0:
             raise ValueError("eta must be finite and nonnegative")
         self.n, self.m = B.shape
-        self.cost_fn = cost_fn = cost_fn or quad_loss
+        self.cost_fn = cost_fn or quad_loss
         self.t = 0
-        self.x, self.u = jnp.zeros((self.n, 1)), jnp.zeros((self.m, 1))
-        self.w = jnp.zeros((HH, self.n, 1))
+        self.x, self.u = np.zeros((self.n, 1)), np.zeros((self.m, 1))
+        self.w = np.zeros((HH, self.n, 1))
         self.weights = np.zeros(T)
         self.weights[0] = 1.0
         self.alive = np.zeros(T, dtype=bool)
@@ -73,34 +71,26 @@ class Adaptive(Agent):
         self.tod[0] = max(life_lower_bound, expert_density)
         for i in range(expert_density, T, expert_density):
             self.tod[i] = i + max(expert_density, lifetime(i, life_lower_bound))
-        self.learners = {0: base_controller(A, B, cost_fn=cost_fn)}
+        self.learners = {0: base_controller(A, B, cost_fn=self.cost_fn)}
 
-        @jax.jit
-        def gpc_loss(K, M, history, A, B, x, w):
-            # Passing arrays explicitly lets all experts reuse the same
-            # compiled scan without freezing their changing parameters.
-            def advance(carry, disturbance):
-                state, history = carry
-                action = _action(K, M, state, history)
-                state = A @ state + B @ action + disturbance
-                history = jnp.roll(history, -1, axis=0).at[-1].set(disturbance)
-                return (state, history), None
-
-            (state, history), _ = jax.lax.scan(advance, (x, history), w)
-            return cost_fn(state, _action(K, M, state, history))
-
-        def policy_loss(controller, A, B, x, w):
-            if isinstance(controller, GPC):
-                history = controller._next_history(x)
-                return gpc_loss(controller.K, controller.M, history, A, B, x, w)
-
-            def evolve(x, disturbance):
-                return A @ x + B @ controller.get_action(x) + disturbance, None
-
-            final_state, _ = jax.lax.scan(evolve, x, w)
-            return cost_fn(final_state, controller.get_action(final_state))
-
-        self.policy_loss = policy_loss
+    def policy_loss(self, controller, A, B, x, w):
+        """Score an expert using simulated disturbances without changing its state."""
+        state = np.asarray(x).reshape(self.n, 1)
+        w = np.asarray(w).reshape(-1, self.n, 1)
+        if isinstance(controller, GPC):
+            # Begin with the disturbance observed on arrival, then use the
+            # simulated disturbances in successive overlapping windows.
+            history = controller._next_history(state)[-controller.H:]
+            _, corrections = _corrections(controller.M, np.concatenate((history, w)))
+            F = A - B @ controller.K
+            for correction, disturbance in zip(corrections[:-1], w):
+                state = F @ state + B @ correction[:, None] + disturbance
+            action = corrections[-1, :, None] - controller.K @ state
+        else:
+            for disturbance in w:
+                state = A @ state + B @ controller.get_action(state) + disturbance
+            action = controller.get_action(state)
+        return self.cost_fn(state, action)
 
     def _updated_weights(self, weights, losses):
         """Multiplicative weights on the live experts, before births and deaths."""
@@ -114,10 +104,10 @@ class Adaptive(Agent):
     def __call__(self, x, A, B):
         if self.t >= self.T:
             raise IndexError("Adaptive horizon exhausted")
-        x = jnp.asarray(x)
-        column = x.reshape(-1, 1)
+        x = np.asarray(x)
+        column = x.reshape(-1, 1).copy()
         disturbance = column - self.A @ self.x - self.B @ self.u
-        self.w = jnp.roll(self.w, -1, axis=0).at[-1].set(disturbance)
+        self.w = np.concatenate((self.w[1:], disturbance[None]))
         self.u = self.learners[np.argmax(self.weights)].get_action(column)
 
         live = list(self.learners)

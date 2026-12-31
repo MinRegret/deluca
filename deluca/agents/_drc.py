@@ -15,36 +15,22 @@
 from numbers import Real
 from typing import Callable, Optional
 
-import jax
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.agents._steps import step_size
+from deluca.agents._gpc import quad_loss, stage_gradient
 from deluca.agents.core import Agent
 from deluca.utils import Random
-
-
-def quad_loss(x: jnp.ndarray, u: jnp.ndarray) -> Real:
-    """
-    Quadratic loss.
-
-    Args:
-        x (jnp.ndarray):
-        u (jnp.ndarray):
-
-    Returns:
-        Real
-    """
-    return jnp.sum(x.T @ x + u.T @ u)
 
 
 class DRC(Agent):
     def __init__(
         self,
-        A: jnp.ndarray,
-        B: jnp.ndarray,
-        C: jnp.ndarray = None,
-        K: jnp.ndarray = None,
-        cost_fn: Callable[[jnp.ndarray, jnp.ndarray], Real] = None,
+        A: np.ndarray,
+        B: np.ndarray,
+        C: np.ndarray = None,
+        K: np.ndarray = None,
+        cost_fn: Callable[[np.ndarray, np.ndarray], Real] = None,
         m: int = 10,
         h: int = 50,
         lr_scale: Real = 0.01,
@@ -73,44 +59,48 @@ class DRC(Agent):
         """
         if m < 1 or h < 1 or RM <= 0:
             raise ValueError("m, h and RM must be positive")
-        cost_fn = cost_fn or quad_loss
+        self.cost_fn = cost_fn or quad_loss
         n, d = B.shape
-        self.C = jnp.eye(n) if C is None else C
+        self.C = np.eye(n) if C is None else C
         p = self.C.shape[0]
-        self.K = K if K is not None else jnp.zeros((d, p))
+        self.K = K if K is not None else np.zeros((d, p))
         self.t = 0
         self.random = Random(seed)
-        initial = lr_scale * jax.random.normal(self.random.generate_key(), (m, d, p))
-        self.M = initial * (RM / jnp.maximum(RM, jnp.linalg.norm(initial)))
-        self.grad_sq = jnp.zeros((), dtype=self.M.dtype)
+        initial = lr_scale * self.random.rng.normal(size=(m, d, p))
+        self.M = initial * (RM / np.maximum(RM, np.linalg.norm(initial)))
+        self.grad_sq = np.zeros((), dtype=self.M.dtype)
 
         # z = actual state minus the state under baseline feedback alone.
-        self.z = jnp.zeros((n, 1))
-        self.y_nat = jnp.zeros((m + h, p, 1))  # newest first
-        self.us = jnp.zeros((h, d, 1))
+        self.z = np.zeros((n, 1))
+        self.y_nat = np.zeros((m + h, p, 1))  # newest first
+        self.us = np.zeros((h, d, 1))
         self.closed_loop = A - B @ self.K @ self.C
 
-        def markov(power, _):
-            return self.closed_loop @ power, self.C @ power
+        self.G = np.empty((h, p, d))
+        power = B
+        for i in range(h):
+            self.G[i] = self.C @ power
+            power = self.closed_loop @ power
 
-        _, self.G = jax.lax.scan(
-            markov, jnp.asarray(B, dtype=self.closed_loop.dtype), None, h
-        )
+    def _replay(self, M, G, y_nat):
+        # Each row contains one window of m natural observations, newest first.
+        windows = np.lib.stride_tricks.sliding_window_view(y_nat[:, :, 0], len(M), axis=0)
+        corrections = np.einsum("map,tpm->ta", M, windows)
+        y = y_nat[0] + np.einsum("tpa,ta->p", G, corrections[1:])[:, None]
+        return y, corrections[0, :, None] - self.K @ y, windows
 
-        def loss(M, G, y_nat, gain):
-            # Algorithm 1 of Improper Learning for Non-Stochastic Control.
-            # Differentiate through the past h actions under *this* M.
-            windows = jnp.arange(h + 1)[:, None] + jnp.arange(m)
-            responses = jnp.einsum("mai,tmij->taj", M, y_nat[windows])
-            # G[i] = C F^i B already incorporates feedback. Replay only v.
-            y = y_nat[0] + jnp.sum(G @ responses[1:], axis=0)
-            return cost_fn(y, responses[0] - gain @ y)
+    def policy_loss(self, M, G, y_nat, us):
+        """Only reconstructed observations enter the loss. Keep us for compatibility."""
+        y, u, _ = self._replay(M, G, y_nat)
+        return self.cost_fn(y, u)
 
-        # Retain the historical four-argument call. Realized actions only
-        # enter via z, never as constants in the counterfactual rollout.
-        gradient = jax.jit(jax.grad(loss))
-        self.policy_loss = lambda M, G, y_nat, us: loss(M, G, y_nat, self.K)
-        self.grad = lambda M, G, y_nat, us: gradient(M, G, y_nat, self.K)
+    def grad(self, M, G, y_nat, us):
+        y, u, windows = self._replay(M, G, y_nat)
+        dy, du = stage_gradient(self.cost_fn, y, u)
+        # The immediate correction changes u directly. Older ones change
+        # the observation through C (A - B K C)^i B and thus also change u.
+        previous = np.einsum("tpa,p->ta", G, (dy - self.K.T @ du).ravel())
+        return np.einsum("ta,tpm->map", np.vstack((du.T, previous)), windows)
 
     def __call__(self, obs):
         self.update_noise(obs)
@@ -120,9 +110,9 @@ class DRC(Agent):
 
     def get_action(self, obs):
         """Read the action after update_noise(obs). Call agent(obs) for a full round."""
-        obs = jnp.asarray(obs)
+        obs = np.asarray(obs)
         history = self.y_nat[: self.M.shape[0]]
-        u = -self.K @ obs.reshape(-1, 1) + jnp.sum(self.M @ history, axis=0)
+        u = -self.K @ obs.reshape(-1, 1) + np.sum(self.M @ history, axis=0)
         return u.ravel() if obs.ndim == 1 else u
 
     def update(self, obs, u):
@@ -131,17 +121,17 @@ class DRC(Agent):
         self.update_params(obs, u)
 
     def update_noise(self, obs):
-        y_nat = jnp.asarray(obs).reshape(-1, 1) - self.C @ self.z
-        self.y_nat = jnp.roll(self.y_nat, 1, axis=0).at[0].set(y_nat)
+        y_nat = np.asarray(obs).reshape(-1, 1) - self.C @ self.z
+        self.y_nat = np.concatenate((y_nat[None], self.y_nat[:-1]))
 
     def update_params(self, obs, u):
         delta_M = self.grad(self.M, self.G, self.y_nat, self.us)
         lr, self.grad_sq = step_size(delta_M, self.grad_sq, self.lr_scale, self.decay, self.t)
         M = self.M - lr * delta_M
-        self.M = M * (self.RM / jnp.maximum(self.RM, jnp.linalg.norm(M)))
-        u = jnp.asarray(u).reshape(-1, 1)
+        self.M = M * (self.RM / np.maximum(self.RM, np.linalg.norm(M)))
+        u = np.asarray(u).reshape(-1, 1)
         # Recover the actual additive input, even for externally supplied u.
-        v = u + self.K @ jnp.asarray(obs).reshape(-1, 1)
+        v = u + self.K @ np.asarray(obs).reshape(-1, 1)
         self.z = self.closed_loop @ self.z + self.B @ v
-        self.us = jnp.roll(self.us, 1, axis=0).at[0].set(u)
+        self.us = np.concatenate((u[None], self.us[:-1]))
         self.t += 1

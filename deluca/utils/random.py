@@ -11,24 +11,26 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-import jax
-import jax.numpy as jnp
+"""Local, reproducible random streams backed by NumPy."""
+import numpy as np
 
-from deluca.core import JaxObject
+from deluca.core import Object
 
 
-class Random(JaxObject):
-    def __init__(self, seed=0) -> None:
-        """Initialize instance"""
+class Random(Object):
+    """Sample from .rng or use generate_key() to start an independent stream."""
+
+    def __init__(self, seed=0):
         self.set_key(seed)
 
-    def set_key(self, seed=None) -> None:
-        self.key = jax.random.PRNGKey(seed)
+    def set_key(self, seed=None):
+        self.rng = np.random.default_rng(seed)
 
-    def get_key(self) -> jnp.ndarray:
-        return self.key
+    def get_key(self):
+        return self.rng
 
-    def generate_key(self) -> jnp.ndarray:
-        """Generates random subkey"""
-        self.key, subkey = jax.random.split(self.key)
-        return subkey
+    key = property(get_key, set_key)
+
+    def generate_key(self):
+        """Return a fresh generator, advancing the parent by one draw."""
+        return np.random.default_rng(self.rng.integers(2**63, dtype=np.uint64))

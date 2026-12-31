@@ -1,39 +1,54 @@
-# DeLuca — Online Learning for Control
+# DeLuca — Online prediction and control
 
-[DeLuca](https://www.minregret.com/deluca/) is a JAX library for differentiable simulation and control. How well can a controller learn as it acts? Regret measures the gap between its performance and that of the best controller in a chosen class in hindsight. We can also give the learner the opposite task and ask it to find disturbances that expose a controller’s weaknesses.
+[DeLuca](https://www.minregret.com/deluca/) is a NumPy library for learning about dynamical systems. In **prediction**, you observe an input and guess the next output. In **control**, you choose an action that affects what happens next.
 
-**Research archive.** This repository is open for selected updates to the code and examples. The [original source tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) preserves the earlier research version.
+Start in Colab with [Predicting a sequence](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/predictors/predicting_a_sequence.ipynb) or [Online nonstochastic control](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/tutorials/online-control.ipynb). Both are self-contained. To use the library from a checkout, run `python -m pip install -e .`. Only Acrobot, CartPole, MountainCar and Pendulum need Gym. For those four, run `python -m pip install -e '.[environments]'`.
 
-## Using the archive
+## Prediction
 
-See the [Python 3.12 setup and test instructions](CONTRIBUTING.md) and the [example notebooks](examples/). The [validation notes](VALIDATION.md) map the controllers to the papers and control book, describe the numerical checks, and explain differences from the published algorithms. The corrected code can give different results from the original experiments.
+Which parts of the past are worth remembering? The [sequence notebook](examples/predictors/predicting_a_sequence.ipynb) gives regression and spectral filtering nine coefficients each. It compares them with a Kalman filter that knows the system, then tries a time series with no external input.
 
-The library and comparative experiments use JAX. From a checkout, run `python -m pip install -e .` for the library. Only Acrobot, CartPole, MountainCar and Pendulum need Gym. For those environments, use `python -m pip install -e '.[environments]'`.
+| Predictor in `deluca.predictors` | What it uses | Learn more |
+| --- | --- | --- |
+| `OnlineRegression` | Current input and the last `m` inputs and outputs | [Chapter 9](https://arxiv.org/pdf/2211.09619v9#page=109) |
+| `KalmanFilter` | Known dynamics, observation model and noise covariances | [Chapter 10](https://arxiv.org/pdf/2211.09619v9#page=123) |
+| `SpectralFiltering` | Fixed filters over a longer input history and three recent terms | [NeurIPS 2017](https://proceedings.neurips.cc/paper_files/paper/2017/hash/165a59f7cf3b5c4396ba65953d679f17-Abstract.html) · [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/spectral_filtering.ipynb) |
+| `Preconditioned` | A Chebyshev transformation of the target for an inner predictor | [Universal Sequence Preconditioning](https://papers.nips.cc/paper_files/paper/2025/hash/9b25312145e55be426ee7071e845cb90-Abstract-Conference.html) · [When it helps](VALIDATION.md#predicting-a-sequence) |
 
-GPC, DRC, BPC and the spectral methods use **AdaGrad-Norm** by default. Pass `decay=False` for a constant step. With `decay=True`, BPC uses inverse time to the power 3/4 and the others use inverse time. See the [GPC and DRC experiments](VALIDATION.md#step-sizes-for-gpc-and-drc), [Adaptive and BPC checks](VALIDATION.md#adaptive-and-bandit-control) and [how DRC implements Chapter 15’s Gradient Response Controller](VALIDATION.md#chapter-15-and-grc).
+```python
+from deluca.predictors import OnlineRegression, Preconditioned
 
-## Start in Colab
+model = Preconditioned(OnlineRegression(1, 1, optimizer="vaw"), degree=5)
+for x, y in [([1.], [0.]), ([2.], [1.]), ([0.], [2.5])]:
+    prediction = model.predict(x)
+    model.update(x, y)
+    print(prediction, y)
+```
 
-The five tutorials below are self-contained. They show how to compute each gradient in NumPy, use SciPy for numerical routines and Matplotlib for plots, and run without DeLuca, JAX or Gym. You can also save any one notebook and run it offline.
+`predict(x)` leaves the learner unchanged. `update(x, y)` returns the same forecast made before seeing `y` and advances one round. If you already have the data, one call to `update` per pair suffices. Regression and spectral filtering support AdaGrad-Norm (default) and Vovk–Azoury–Warmuth (`optimizer="vaw"`). The old `from deluca.agents import SpectralFiltering` import still works.
 
-The two [ICML tutorials](https://www.ehazan.com/control/tutorials/) include interactive replays.
+## Control
 
-1. [Online nonstochastic control](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/tutorials/online-control.ipynb) compares feedback controllers under six disturbance patterns.
-2. [Adversarial disturbances for controller verification](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/tutorials/controller-verification.ipynb) learns disturbances from past commands and reports their energy alongside the controller's cost.
+How well can a controller learn as it acts? Regret compares its cost with that of the best policy in a chosen class in hindsight. Call `action = controller(observation)` to act on the latest observation.
 
-See the [source notebooks](examples/tutorials/), their [MIT license](examples/tutorials/LICENSE) and the [changes to the original examples](VALIDATION.md#icml-tutorials).
+| Controller in `deluca.agents` | What it does | Learn more |
+| --- | --- | --- |
+| `Zero`, `PID`, `LQR`, `Hinf` | Provide passive, feedback, optimal quadratic and robust baselines | [Examples](examples/agents/) |
+| `GPC`, `DRC` | Learn from past disturbances or reconstructed observations | [Step sizes](VALIDATION.md#step-sizes-for-gpc-and-drc) · [Chapter 15 and GRC](VALIDATION.md#chapter-15-and-grc) |
+| `Adaptive`, `BPC` | Adapt to changing dynamics or learn from scalar costs | [Experiments](VALIDATION.md#adaptive-and-bandit-control) |
+| `OSC` | Filter disturbances recovered from the full state | [ICLR 2026](https://proceedings.iclr.cc/paper_files/paper/2026/hash/d04f5068622d6e267e4d6e4d6bc1e30b-Abstract-Conference.html) · [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/online_spectral_control.ipynb) |
+| `DSC` | Use two filter banks for partial observations | [NeurIPS 2025](https://papers.nips.cc/paper_files/paper/2025/hash/c089f19038fba90268b46b316a14cf00-Abstract-Conference.html) · [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/double_spectral_control.ipynb) |
+| `ILQR`, `Deep` | Plan by local linearization or learn a stochastic policy | [Planning](examples/agents/ilqr.ipynb) · [CartPole](examples/agents/cartpole_deep.ipynb) |
 
-## Spectral prediction and control
+GPC, DRC, BPC, OSC and DSC use AdaGrad-Norm by default. Both spectral controllers assume stable dynamics or a stabilizing feedback gain `K`. The [16-system comparison in Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/spectral_methods.ipynb) uses the library to compare OSC and DSC with GPC, DRC and LQR. See the [assumptions and results](VALIDATION.md#spectral-prediction-and-control).
 
-How much history can a few fixed filters capture? Start with prediction, then try control with full and partial observations of the same two-state system.
+The second [ICML tutorial](https://www.ehazan.com/control/tutorials/) turns the problem around. In [Adversarial disturbances for controller verification](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/tutorials/controller-verification.ipynb), a learner uses past commands to expose a controller’s weaknesses. See the [two source notebooks](examples/tutorials/), their [MIT license](examples/tutorials/LICENSE) and the [corrections](VALIDATION.md#icml-tutorials).
 
-| Paper | Agent | Notebook | Run |
-| --- | --- | --- | --- |
-| [Learning Linear Dynamical Systems via Spectral Filtering](https://proceedings.neurips.cc/paper_files/paper/2017/hash/165a59f7cf3b5c4396ba65953d679f17-Abstract.html) · NeurIPS 2017 | `SpectralFiltering(input_dim, output_dim)` | [Predict from input history](examples/agents/spectral_filtering.ipynb) | [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/spectral_filtering.ipynb) |
-| [A New Approach to Controlling Linear Dynamical Systems](https://proceedings.iclr.cc/paper_files/paper/2026/hash/d04f5068622d6e267e4d6e4d6bc1e30b-Abstract-Conference.html) · ICLR 2026 | `OSC(A, B)` | [Filter recovered disturbances](examples/agents/online_spectral_control.ipynb) | [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/online_spectral_control.ipynb) |
-| [Efficient Spectral Control of Partially Observed Linear Dynamical Systems](https://papers.nips.cc/paper_files/paper/2025/hash/c089f19038fba90268b46b316a14cf00-Abstract-Conference.html) · NeurIPS 2025 | `DSC(A, B, C)` | [Control from one sensor](examples/agents/double_spectral_control.ipynb) | [Colab](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/double_spectral_control.ipynb) |
+## Running the examples
 
-The [JAX experiment on 16 systems](https://colab.research.google.com/github/MinRegret/deluca/blob/dev/examples/agents/spectral_methods.ipynb) uses the three implementations in `deluca.agents`. Call `predictor.predict(x)` to read a prediction and `predictor.update(x, y)` once the target arrives. For control, `u = controller(observation)` chooses the action and learns in one call. Both spectral controllers assume stable dynamics or a stabilizing gain `K` for baseline feedback. See the [algorithms, assumptions and comparisons with GPC, DRC and LQR](VALIDATION.md#spectral-prediction-and-control).
+The [setup and test guide](CONTRIBUTING.md) covers all 28 notebooks, including six standalone tutorials. The [validation notes](VALIDATION.md) explain how the code relates to the papers and the book.
+
+**Migrating from JAX.** Use ordinary Python loops and NumPy arrays. The library no longer supports `jax.lax.scan`, JIT compilation or automatic differentiation. The online controllers use explicit gradients for quadratic costs and centered differences for smooth custom stage costs. Random streams have changed. For the last JAX version, use [jax-archive](https://github.com/MinRegret/deluca/tree/jax-archive) at [6e62a16](https://github.com/MinRegret/deluca/commit/6e62a16e24ffb67b0b9014d09bab3875d72daffc). The [original research tree](https://github.com/MinRegret/deluca/tree/74ba003fb24cae78f86016f6e1de3aeeff25d89d) also remains available.
 
 ## Two experiments in online learning
 

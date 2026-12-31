@@ -14,8 +14,6 @@
 import math
 
 import gym
-import jax
-import jax.numpy as jnp
 import numpy as np
 
 from deluca.envs.classic._rendering import render_frame
@@ -100,28 +98,27 @@ class CartPole(Env):
                 self.theta_threshold_radians * 2,
                 np.finfo(np.float32).max,
             ],
-            dtype=np.float32,
+            dtype=np.float64,
         )
 
-        # self.action_space = jnp.array([0, 1])
-        self.action_space = gym.spaces.Box(low=0, high=1, shape=(1,))
+        # self.action_space = np.array([0, 1])
+        self.action_space = gym.spaces.Box(low=0, high=1, shape=(1,), dtype=np.float64)
         # TODO: no longer use gym.spaces
-        self.observation_space = gym.spaces.Box(-high, high, dtype=np.float32)
+        self.observation_space = gym.spaces.Box(-high, high, dtype=np.float64)
 
         self.state_size, self.action_size = 4, 1
         self.observation_size = self.state_size
 
         self.reset()
 
-    @jax.jit
     def dynamics(self, state, action):
 
         x, x_dot, theta, theta_dot = state
 
-        force = jax.lax.cond(jnp.asarray(action).reshape(()) == 1, lambda x: x, lambda x: -x, self.force_mag)
+        force = self.force_mag if np.asarray(action).item() == 1 else -self.force_mag
 
-        costheta = jnp.cos(theta)
-        sintheta = jnp.sin(theta)
+        costheta = np.cos(theta)
+        sintheta = np.sin(theta)
 
         temp = (force + self.polemass_length * theta_dot ** 2 * sintheta) / self.total_mass
         thetaacc = (self.gravity * sintheta - costheta * temp) / (
@@ -140,12 +137,10 @@ class CartPole(Env):
             theta_dot = theta_dot + self.tau * thetaacc
             theta = theta + self.tau * theta_dot
 
-        return jnp.array([x, x_dot, theta, theta_dot])
+        return np.array([x, x_dot, theta, theta_dot])
 
     def reset(self):
-        self.state = jax.random.uniform(
-            self.random.generate_key(), shape=(4,), minval=-0.05, maxval=0.05
-        )
+        self.state = self.random.rng.uniform(-0.05, 0.05, size=4)
         return self.state
 
     def step(self, action):
@@ -154,14 +149,7 @@ class CartPole(Env):
         self.state = self.dynamics(self.state, action)
         x, x_dot, theta, theta_dot = self.state
 
-        done = jax.lax.cond(
-            (jnp.abs(x) > jnp.abs(self.x_threshold))
-            + (jnp.abs(theta) > jnp.abs(self.theta_threshold_radians)),
-            lambda done: True,
-            lambda done: False,
-            None,
-        )
-
+        done = abs(x) > self.x_threshold or abs(theta) > self.theta_threshold_radians
         return self.state, reward, done, {}
 
     def render(self, mode="human"):

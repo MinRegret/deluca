@@ -13,7 +13,7 @@
 # limitations under the License.
 import inspect
 
-import jax.numpy as jnp
+import numpy as np
 
 from deluca.envs.lung import BreathWaveform
 from deluca.envs.lung.core import Lung
@@ -50,10 +50,10 @@ class LearnedLung(Lung):
         # NOTE: we don't combine this into a single trajectory because we must
         # roll these arrays at different times (e.g., u_ins, u_outs before
         # running through model, normalized pressures after)
-        u_ins = jnp.zeros(self.history_len)
-        u_outs = jnp.ones(self.history_len)
+        u_ins = np.zeros(self.history_len)
+        u_outs = np.ones(self.history_len)
         normalized_pressures = (
-            jnp.ones(self.history_len) * (self.PEEP - self.pressure_mean) / self.pressure_std
+            np.ones(self.history_len) * (self.PEEP - self.pressure_mean) / self.pressure_std
         )
         self.state = {'u_ins': u_ins, 'u_outs': u_outs, 'normalized_pressures': normalized_pressures}
 
@@ -85,7 +85,7 @@ class LearnedLung(Lung):
 
         weights = []
         for weight in sim.weights:
-            weights.append(jnp.array(weight))
+            weights.append(np.array(weight))
 
         sim.weights = weights
 
@@ -112,27 +112,27 @@ class LearnedLung(Lung):
         u_in = u_in / 50.0
         u_out = u_out * 2.0 - 1.0
 
-        u_ins = jnp.roll(u_ins, shift=-1)
-        u_ins = u_ins.at[-1].set(u_in)
-        u_outs = jnp.roll(u_outs, shift=-1)
-        u_outs = u_outs.at[-1].set(u_out)
+        u_ins = np.roll(u_ins, shift=-1)
+        u_ins[-1] = u_in
+        u_outs = np.roll(u_outs, shift=-1)
+        u_outs[-1] = u_out
 
-        normalized_pressure = jnp.concatenate((u_ins, u_outs, normalized_pressures))
+        normalized_pressure = np.concatenate((u_ins, u_outs, normalized_pressures))
         for i in range(0, len(self.weights), 2):
             normalized_pressure = self.weights[i] @ normalized_pressure + self.weights[i + 1]
             if i <= len(self.weights) - 4:
-                normalized_pressure = jnp.tanh(normalized_pressure)
+                normalized_pressure = np.tanh(normalized_pressure)
 
-        normalized_pressures = jnp.roll(normalized_pressures, shift=-1)
-        normalized_pressures = normalized_pressures.at[-1].set(normalized_pressure.squeeze())
+        normalized_pressures = np.roll(normalized_pressures, shift=-1)
+        normalized_pressures[-1] = normalized_pressure.squeeze()
 
         return {'u_ins': u_ins, 'u_outs': u_outs, 'normalized_pressures': normalized_pressures}
 
     def step(self, action):
-        reward = -jnp.abs(self.waveform.at(self.time) - self.pressure)
+        reward = -np.abs(self.waveform.at(self.time) - self.pressure)
         self.state = self.dynamics(self.state, action)
         self.pressure = (self.state['normalized_pressures'][-1] * self.pressure_std) + self.pressure_mean
-        self.pressure = jnp.clip(self.pressure, 0.0, 100.0)
+        self.pressure = np.clip(self.pressure, 0.0, 100.0)
 
         self.time += self.dt
 

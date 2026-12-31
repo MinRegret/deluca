@@ -1,6 +1,5 @@
 """Reference predictions and updates for online spectral filtering."""
 
-import jax
 import numpy as np
 import pytest
 
@@ -45,16 +44,12 @@ def test_online_updates_match_explicit_convolution(decay, radius):
         np.testing.assert_allclose(agent.M, weights, atol=1e-6)
 
 
-def test_jitted_scan_learns_from_columns_after_zero_gradient():
-    def step(agent, pair):
-        prediction = agent.update(*pair)
-        return agent, prediction
-
+def test_learns_from_columns_after_zero_gradient():
     xs = np.random.default_rng(0).normal(size=(256, 1, 1))
     xs[0] = 0
     ys = 0.7 * xs
-    scan = jax.jit(lambda agent, data: jax.lax.scan(step, agent, data))
-    trained, predictions = scan(SpectralFiltering(1, 1), (xs, ys))
+    trained = SpectralFiltering(1, 1)
+    predictions = np.array([trained.update(x, y) for x, y in zip(xs, ys)])
     assert trained.t == len(xs)
     assert predictions.shape == ys.shape
     losses = (predictions - ys) ** 2

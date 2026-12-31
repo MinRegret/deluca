@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 TUTORIALS = (
+    EXAMPLES / "predictors" / "predicting_a_sequence.ipynb",
     EXAMPLES / "tutorials" / "online-control.ipynb",
     EXAMPLES / "tutorials" / "controller-verification.ipynb",
     EXAMPLES / "agents" / "spectral_filtering.ipynb",
@@ -18,7 +19,7 @@ TUTORIALS = (
 
 def execute(path):
     if path.resolve() in TUTORIALS:
-        # Keep the standalone contract even in the full JAX test environment.
+        # Guard against hidden dependencies in the standalone tutorials.
         for name in ("deluca", "gym", "gymnasium", "jax", "jaxlib"):
             sys.modules[name] = None
 

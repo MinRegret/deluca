@@ -11,51 +11,48 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+"""Shared object conventions and finite differences for smooth functions."""
 import inspect
-import os
 import pickle
+from pathlib import Path
 
-import jax
-
-
-def tree_flatten(obj):
-    """Flatten module parameters for Jax"""
-    leaves, aux = jax.tree_util.tree_flatten(obj.attrs)
-    aux = {
-        "treedef": aux,
-        "arguments_": obj.arguments_,
-        "class": obj.__class__,
-    }
-    return leaves, aux
+import numpy as np
 
 
-def tree_unflatten(aux, leaves):
-    """Unflatten obj parameters for Jax"""
-    obj = aux["class"](*aux["arguments_"].args, **aux["arguments_"].kwargs)
-    attrs = jax.tree_util.tree_unflatten(aux["treedef"], leaves)
-    for key, val in attrs.items():
-        obj.__setattr__(key, val)
-    return obj
+def jacobian(func, x, *, rel_step=np.cbrt(np.finfo(float).eps)):
+    """Centered differences with shape func(x).shape + x.shape.
+
+    This also gives the gradient of a scalar function. Each coordinate's
+    absolute step is rel_step times max(1, abs(x[i])).
+    """
+    x = np.asarray(x, dtype=float)
+    columns = []
+    for index in np.ndindex(x.shape):
+        delta = np.zeros_like(x)
+        h = rel_step * max(1.0, abs(x[index]))
+        delta[index] = h
+        columns.append((np.asarray(func(x + delta)) - np.asarray(func(x - delta))) / (2 * h))
+    return np.stack(columns, axis=-1).reshape(columns[0].shape + x.shape)
 
 
-class JaxObject:
+def hessian(func, x):
+    """Centered second derivatives of a scalar or array-valued function."""
+    # A second derivative amplifies roundoff by 1/h². Balance this with
+    # the O(h²) truncation error of the centered differences.
+    step = np.finfo(float).eps ** 0.25
+    return jacobian(lambda z: jacobian(func, z, rel_step=step), x, rel_step=step)
+
+
+class Object:
+    """Bind constructor arguments as fields before subclass initialization."""
+
     def __new__(cls, *args, **kwargs):
-        """For avoiding super().__init__()"""
         obj = object.__new__(cls)
-        obj.__setattr__("attrs_", {})
-        obj.__setattr__("arguments_", inspect.signature(obj.__init__).bind(*args, **kwargs))
-        obj.arguments_.apply_defaults()
-
-        for key, val in obj.arguments_.arguments.items():
-            obj.__setattr__(key, val)
-
+        # Pickle can call __new__ without supplying the constructor arguments.
+        bound = inspect.signature(obj.__init__).bind_partial(*args, **kwargs)
+        bound.apply_defaults()
+        vars(obj).update(bound.arguments)
         return obj
-
-    @classmethod
-    def __init_subclass__(cls, *args, **kwargs):
-        """For avoiding a decorator for each subclass"""
-        super().__init_subclass__(*args, **kwargs)
-        jax.tree_util.register_pytree_node(cls, tree_flatten, tree_unflatten)
 
     @property
     def name(self):
@@ -63,34 +60,32 @@ class JaxObject:
 
     @property
     def attrs(self):
-        return self.attrs_
+        """Return the current data fields, excluding graphics and Gym spaces."""
+        return {
+            key: value for key, value in vars(self).items()
+            if not key.endswith("_")
+            and key not in ("viewer", "action_space", "observation_space")
+            and not callable(value) and value is not None and not isinstance(value, str)
+        }
 
     def __str__(self):
         return self.name
 
-    def __setattr__(self, key, val):
-        if (
-            key[-1] != "_"
-            and not callable(val)
-            and key != "observation_space"
-            and key != "action_space"
-            and not isinstance(val, str)
-            and val is not None
-        ):
-            self.attrs[key] = val
-        self.__dict__[key] = val
-
     def save(self, path):
-        dirname = os.path.abspath(os.path.dirname(path))
-        if not os.path.exists(dirname):
-            os.makedirs(dirname)
-
-        with open(path, "wb") as file:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("wb") as file:
             pickle.dump(self, file)
 
     @classmethod
     def load(cls, path):
-        return pickle.load(open(path, "rb"))
+        """Load an object from a trusted pickle file."""
+        with open(path, "rb") as file:
+            return pickle.load(file)
 
     def throw(self, err, msg):
         raise err(f"Class {self.name}: {msg}")
+
+
+# Historical import name.
+JaxObject = Object

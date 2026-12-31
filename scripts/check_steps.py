@@ -1,8 +1,6 @@
 """Compare AdaGrad-Norm and the previous schedules on stable linear systems."""
 import argparse
 
-import jax
-import jax.numpy as jnp
 import numpy as np
 from scipy.signal import lfilter
 
@@ -23,34 +21,25 @@ def systems(seeds):
         B = rng.normal(size=(10, 3))
         noise = rng.normal(size=(1000, 10, 1))
         rows.append((A, B, noise))
-    return [np.stack(col).astype(np.float32) for col in zip(*rows)]
+    return [np.stack(col) for col in zip(*rows)]
 
 
-@jax.jit
-@jax.vmap
 def costs(A, B, K, noise):
-    """Use the same 1,000 disturbances and zero initial state for every policy."""
-    x0 = jnp.zeros_like(noise[0])
-
-    def linear(gain):
-        def step(x, w):
-            u = -gain @ x
-            return A @ x + B @ u + w, jnp.sum(x**2) + jnp.sum(u**2)
-
-        return jax.lax.scan(step, x0, noise)[1]
-
-    def online(agent):
-        return rollout(agent, A, B, x0, noise)[1]
-
-    # The LQR solve is outside vmap. Both GPC variants start from the same gain.
-    return {
-        "Zero": linear(jnp.zeros_like(K)),
-        "LQR": linear(K),
-        "DRC old": online(DRC(A, B, decay=True)),
-        "DRC": online(DRC(A, B)),
-        "GPC old": online(GPC(A, B, K=K, decay=True)),
-        "GPC": online(GPC(A, B, K=K)),
-    }
+    """Pair policies on each plant with the same disturbances and zero initial state."""
+    rows = []
+    for a, b, gain, disturbances in zip(A, B, K, noise, strict=True):
+        x0 = np.zeros_like(disturbances[0])
+        policies = {
+            "Zero": lambda x: np.zeros((b.shape[1], 1)),
+            "LQR": lambda x: -gain @ x,
+            "DRC old": DRC(a, b, decay=True),
+            "DRC": DRC(a, b),
+            "GPC old": GPC(a, b, K=gain, decay=True),
+            "GPC": GPC(a, b, K=gain),
+        }
+        rows.append({name: rollout(policy, a, b, x0, disturbances)[1]
+                     for name, policy in policies.items()})
+    return {name: np.stack([row[name] for row in rows]) for name in rows[0]}
 
 
 def compare(A, B, K, noise):
@@ -90,13 +79,13 @@ def main():
         settings.extend([(1., -.9), (1. / np.sqrt(10), 0.)])
     for scale, rho in settings:
         print(f"\nSeeds {seeds.start}–{seeds.stop - 1}, B scale {scale:.4g}, AR(1) {rho}")
-        b = (scale * B).astype(np.float32)
+        b = scale * B
         K = np.stack([LQR(a, b0).K for a, b0 in zip(A, b)])
         w = W.copy()
         if rho:
             # Keep the initial sample and all subsequent marginal variances at one.
             w[:, 1:] *= np.sqrt(1 - rho**2)
-            w = lfilter([1], [1, -rho], w, axis=1).astype(np.float32)
+            w = lfilter([1], [1, -rho], w, axis=1)
         compare(A, b, K, w)
 
 

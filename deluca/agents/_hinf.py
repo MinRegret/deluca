@@ -15,7 +15,6 @@
 
 from numbers import Integral
 
-import jax.numpy as jnp
 import numpy as np
 
 from deluca.agents.core import Agent
@@ -107,7 +106,7 @@ def _solve(A, B, Q, R, T, gamma=None, gamma_range=(0.1, 10.8)):
                 low = middle
             else:
                 bound, result = middle, candidate
-    return jnp.asarray(result[0]), jnp.asarray(result[1]), bound
+    return np.asarray(result[0]), np.asarray(result[1]), bound
 
 
 def solve_hinf(A, B, Q, R, T, gamma_range=(0.1, 10.8), *, gamma=None):
@@ -117,4 +116,4 @@ def solve_hinf(A, B, Q, R, T, gamma_range=(0.1, 10.8), *, gamma=None):
 
 def is_psd(P, gamma):
     """Legacy predicate for the strict feasibility condition P < gamma² I."""
-    return jnp.all(jnp.linalg.eigvalsh(P) < gamma**2)
+    return np.all(np.linalg.eigvalsh(P) < gamma**2)

@@ -1,6 +1,5 @@
 """Numerical checks for the live expert pool in Adaptive."""
 
-import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -8,7 +7,7 @@ from deluca.agents import Adaptive, GPC
 
 
 def test_common_loss_shifts_preserve_relative_weights():
-    policy = Adaptive(3, GPC, jnp.eye(1), jnp.eye(1))
+    policy = Adaptive(3, GPC, np.eye(1), np.eye(1))
     weights = np.array([1., .5, .1])
     losses = np.array([4., 1., 3.])
     expected = weights * np.exp(-policy.eta * losses)
@@ -19,13 +18,13 @@ def test_common_loss_shifts_preserve_relative_weights():
 
 
 def test_floor_weight_expert_can_take_the_lead():
-    A, B, x = jnp.eye(1) / 2, jnp.eye(1), jnp.zeros((1, 1))
+    A, B, x = np.eye(1) / 2, np.eye(1), np.zeros((1, 1))
     policy = Adaptive(6, GPC, A, B, expert_density=2, life_lower_bound=4)
     for _ in range(2):
         policy(x, A, B)
     assert policy.weights[2] == policy.eps
     # Make the new expert's action distinguishable from the incumbent's.
-    policy.learners[2].get_action = lambda x: jnp.ones_like(x)
+    policy.learners[2].get_action = lambda x: np.ones_like(x)
     policy.policy_loss = lambda learner, *_: 1e6 + 100 * (learner is policy.learners[0])
     np.testing.assert_array_equal(policy(x, A, B), 0)
     np.testing.assert_array_equal(policy.weights, [policy.eps, 0, 1, 0, 0, 0])
@@ -35,7 +34,7 @@ def test_floor_weight_expert_can_take_the_lead():
 
 
 def test_invalid_weight_update_inputs():
-    one = jnp.eye(1)
+    one = np.eye(1)
     with pytest.raises(ValueError, match="eta"):
         Adaptive(1, GPC, one, one, eta=-.5)
     policy = Adaptive(1, GPC, one, one)

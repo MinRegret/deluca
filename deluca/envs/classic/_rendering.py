@@ -38,8 +38,7 @@ def render_frame(env, mode, size, draw):
         if viewer is not None:
             viewer.close()
         viewer = _Viewer(mode, *size)
-        # Figures must never become leaves in the environment's JAX pytree.
-        object.__setattr__(env, "viewer", viewer)
+        env.viewer = viewer
 
     ax = viewer.axes
     ax.clear()

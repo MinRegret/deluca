@@ -14,7 +14,7 @@
 import inspect
 import logging
 
-from deluca.core import JaxObject
+from deluca.core import Object
 
 AgentRegistry = {}
 
@@ -30,7 +30,7 @@ def make_agent(cls, *args, **kwargs):
     return AgentRegistry[cls](*args, **kwargs)
 
 
-class Agent(JaxObject):
+class Agent(Object):
     @classmethod
     def __init_subclass__(cls, *args, **kwargs):
         """For avoiding a decorator for each subclass"""

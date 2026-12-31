@@ -12,8 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 """tests.test_deluca"""
+import numpy as np
+
 from deluca import __version__
+from deluca.utils import Random
 
 
 def test_version():
     assert __version__ > "0.0.0"
+
+
+def test_save_load_preserves_random_stream(tmp_path):
+    random = Random(19)
+    random.rng.normal(size=10)
+    checkpoint = tmp_path / "checkpoint" / "stream.pkl"
+    random.save(checkpoint)
+    restored = Random.load(checkpoint)
+    assert restored.name == "Random"
+    np.testing.assert_array_equal(random.rng.normal(size=5), restored.rng.normal(size=5))
